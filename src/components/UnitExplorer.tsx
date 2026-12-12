@@ -13,7 +13,7 @@ import {
   X,
 } from 'lucide-react';
 import { PAC_BY_ID, PAC_POWERS, POWER_COLOR_STYLES } from '@/data/pac-powers';
-import { useApp } from '@/context/AppContext';
+import { DEFAULT_EXPLORER_STATE, useApp } from '@/context/AppContext';
 import {
   Expansion,
   FormatLegality,
@@ -43,39 +43,107 @@ const RARITY_STYLES: Record<UnitRarity, string> = {
 const PAGE_SIZE = 36;
 
 export function UnitExplorer({ initialUnits, expansions, syncStatus }: UnitExplorerProps) {
-  const { teams, activeTeamId, addUnitToTeam, customPhotos, langMode } = useApp();
+  const {
+    teams,
+    activeTeamId,
+    addUnitToTeam,
+    customPhotos,
+    langMode,
+    explorerState,
+    setExplorerState,
+  } = useApp();
 
-  const [units, setUnits] = useState<Unit[]>(initialUnits);
+  const {
+    query,
+    selectedExpansion,
+    selectedUniverse,
+    selectedFormat,
+    selectedRarity,
+    selectedPower,
+    maxPoints,
+    sortBy,
+    showFilters,
+    visibleCount,
+    cachedUnits,
+    cachedKey,
+    globalSearchActive,
+    scrollY,
+  } = explorerState;
+
   const [loadingExpansion, setLoadingExpansion] = useState(false);
   const [searchingGlobal, setSearchingGlobal] = useState(false);
-  const [globalSearchActive, setGlobalSearchActive] = useState(false);
 
-  const [query, setQuery] = useState('');
-  const [selectedExpansion, setSelectedExpansion] = useState<string>('all');
-  const [selectedUniverse, setSelectedUniverse] = useState<Universe | 'all'>('all');
-  const [selectedFormat, setSelectedFormat] = useState<FormatLegality | 'all'>('all');
-  const [selectedRarity, setSelectedRarity] = useState<UnitRarity | 'all'>('all');
-  const [selectedPower, setSelectedPower] = useState<string>('all');
-  const [maxPoints, setMaxPoints] = useState<string>('');
-  const [sortBy, setSortBy] = useState<'name' | 'points_asc' | 'points_desc' | 'number'>('number');
-  const [showFilters, setShowFilters] = useState(false);
-  const [visibleCount, setVisibleCount] = useState(PAGE_SIZE);
+  const units = cachedUnits ?? initialUnits;
+
+  const setQuery = (val: string) =>
+    setExplorerState((prev) => ({ ...prev, query: val, scrollY: 0 }));
+  const setSelectedExpansion = (val: string) =>
+    setExplorerState((prev) => ({ ...prev, selectedExpansion: val, scrollY: 0 }));
+  const setSelectedUniverse = (val: Universe | 'all') =>
+    setExplorerState((prev) => ({ ...prev, selectedUniverse: val }));
+  const setSelectedFormat = (val: FormatLegality | 'all') =>
+    setExplorerState((prev) => ({ ...prev, selectedFormat: val }));
+  const setSelectedRarity = (val: UnitRarity | 'all') =>
+    setExplorerState((prev) => ({ ...prev, selectedRarity: val }));
+  const setSelectedPower = (val: string) =>
+    setExplorerState((prev) => ({ ...prev, selectedPower: val }));
+  const setMaxPoints = (val: string) =>
+    setExplorerState((prev) => ({ ...prev, maxPoints: val }));
+  const setSortBy = (val: 'name' | 'points_asc' | 'points_desc' | 'number') =>
+    setExplorerState((prev) => ({ ...prev, sortBy: val }));
+  const setShowFilters = (updater: (v: boolean) => boolean) =>
+    setExplorerState((prev) => ({ ...prev, showFilters: updater(prev.showFilters) }));
+  const setVisibleCount = (updater: number | ((c: number) => number)) =>
+    setExplorerState((prev) => ({
+      ...prev,
+      visibleCount: typeof updater === 'function' ? updater(prev.visibleCount) : updater,
+    }));
+
+  // Restore scroll position smoothly when returning from a unit detail page
+  useEffect(() => {
+    if (scrollY > 0) {
+      requestAnimationFrame(() => {
+        window.scrollTo({ top: scrollY, behavior: 'instant' as ScrollBehavior });
+      });
+    }
+    // Only on initial mount back to explorer
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, []);
+
+  const rememberScroll = () => {
+    setExplorerState((prev) => ({ ...prev, scrollY: window.scrollY }));
+  };
 
   // Dynamically load ANY of the 339 expansions OR search across ALL 339 expansions by name!
   useEffect(() => {
     const trimmed = query.trim();
+    const currentKey =
+      selectedExpansion !== 'all'
+        ? `exp:${selectedExpansion}`
+        : trimmed.length >= 2
+        ? `q:${trimmed.toLowerCase()}`
+        : 'featured';
+
+    // Already cached in AppContext for this exact search/expansion -> zero flicker on Back!
+    if (cachedKey === currentKey && cachedUnits !== null) {
+      return;
+    }
 
     if (selectedExpansion !== 'all') {
       let cancelled = false;
-      setGlobalSearchActive(false);
       setSearchingGlobal(false);
       setLoadingExpansion(true);
       fetch(`/api/units?expansion=${encodeURIComponent(selectedExpansion)}`)
         .then((res) => (res.ok ? res.json() : null))
         .then((data) => {
           if (!cancelled && data && Array.isArray(data.units)) {
-            setUnits(data.units);
-            setVisibleCount(PAGE_SIZE);
+            setExplorerState((prev) => ({
+              ...prev,
+              cachedUnits: data.units,
+              cachedKey: currentKey,
+              globalSearchActive: false,
+              visibleCount: PAGE_SIZE,
+            }));
           }
         })
         .finally(() => {
@@ -98,10 +166,16 @@ export function UnitExplorer({ initialUnits, expansions, syncStatus }: UnitExplo
           .then((res) => (res.ok ? res.json() : null))
           .then((data) => {
             if (!cancelled && data && Array.isArray(data.units)) {
-              setUnits(data.units);
-              setGlobalSearchActive(Boolean(data.searchedAllExpansions));
-              // Show all or generous chunk immediately so all name matches are visible
-              setVisibleCount(Math.max(120, data.units.length <= 200 ? data.units.length : 120));
+              setExplorerState((prev) => ({
+                ...prev,
+                cachedUnits: data.units,
+                cachedKey: currentKey,
+                globalSearchActive: Boolean(data.searchedAllExpansions),
+                visibleCount: Math.max(
+                  120,
+                  data.units.length <= 200 ? data.units.length : 120
+                ),
+              }));
             }
           })
           .catch(() => {})
@@ -117,11 +191,15 @@ export function UnitExplorer({ initialUnits, expansions, syncStatus }: UnitExplo
       };
     }
 
-    setGlobalSearchActive(false);
     setSearchingGlobal(false);
-    setUnits(initialUnits);
-    setVisibleCount(PAGE_SIZE);
-  }, [selectedExpansion, query, initialUnits]);
+    setExplorerState((prev) => ({
+      ...prev,
+      cachedUnits: null,
+      cachedKey: 'featured',
+      globalSearchActive: false,
+      visibleCount: PAGE_SIZE,
+    }));
+  }, [selectedExpansion, query, cachedKey, cachedUnits, setExplorerState]);
 
   const filteredUnits = useMemo(() => {
     const q = query.trim().toLowerCase();
@@ -206,13 +284,7 @@ export function UnitExplorer({ initialUnits, expansions, syncStatus }: UnitExplo
   ].filter(Boolean).length;
 
   const resetFilters = () => {
-    setQuery('');
-    setSelectedExpansion('all');
-    setSelectedUniverse('all');
-    setSelectedFormat('all');
-    setSelectedRarity('all');
-    setSelectedPower('all');
-    setMaxPoints('');
+    setExplorerState({ ...DEFAULT_EXPLORER_STATE, cachedKey: 'featured' });
   };
 
   const targetTeamId = activeTeamId ?? teams[0]?.id;
@@ -487,6 +559,7 @@ export function UnitExplorer({ initialUnits, expansions, syncStatus }: UnitExplo
                 >
                   <Link
                     href={`/units/${unit.id}`}
+                    onClick={rememberScroll}
                     className="relative flex items-center justify-center h-56 bg-[radial-gradient(circle_at_50%_45%,#1e293b_0%,#0e1420_65%,#090b10_100%)] p-3 overflow-hidden"
                   >
                     <div className="pointer-events-none absolute bottom-4 w-32 h-5 rounded-full bg-sky-400/15 blur-lg" />
@@ -528,6 +601,7 @@ export function UnitExplorer({ initialUnits, expansions, syncStatus }: UnitExplo
                       </div>
                       <Link
                         href={`/units/${unit.id}`}
+                        onClick={rememberScroll}
                         className="block font-black text-base text-white group-hover:text-sky-300 transition truncate"
                       >
                         {unit.name}
@@ -618,6 +692,7 @@ export function UnitExplorer({ initialUnits, expansions, syncStatus }: UnitExplo
                     <div className="mt-auto pt-2 border-t border-surface-800 flex items-center gap-2">
                       <Link
                         href={`/units/${unit.id}`}
+                        onClick={rememberScroll}
                         className="flex-1 text-center py-2 rounded-xl bg-sky-500/15 hover:bg-sky-500/25 border border-sky-500/40 text-sky-300 text-xs font-bold transition"
                       >
                         Ver Dial y Traducción

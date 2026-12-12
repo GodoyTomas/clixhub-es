@@ -8,11 +8,49 @@ import {
   SavedTeam,
   TeamMember,
   Unit,
+  UnitRarity,
+  Universe,
 } from '@/types/heroclix';
+
+export interface ExplorerPersistedState {
+  query: string;
+  selectedExpansion: string;
+  selectedUniverse: Universe | 'all';
+  selectedFormat: FormatLegality | 'all';
+  selectedRarity: UnitRarity | 'all';
+  selectedPower: string;
+  maxPoints: string;
+  sortBy: 'name' | 'points_asc' | 'points_desc' | 'number';
+  showFilters: boolean;
+  visibleCount: number;
+  cachedUnits: Unit[] | null;
+  cachedKey: string | null;
+  globalSearchActive: boolean;
+  scrollY: number;
+}
+
+export const DEFAULT_EXPLORER_STATE: ExplorerPersistedState = {
+  query: '',
+  selectedExpansion: 'all',
+  selectedUniverse: 'all',
+  selectedFormat: 'all',
+  selectedRarity: 'all',
+  selectedPower: 'all',
+  maxPoints: '',
+  sortBy: 'number',
+  showFilters: false,
+  visibleCount: 36,
+  cachedUnits: null,
+  cachedKey: null,
+  globalSearchActive: false,
+  scrollY: 0,
+};
 
 interface AppContextValue {
   langMode: LanguageMode;
   setLangMode: (mode: LanguageMode) => void;
+  explorerState: ExplorerPersistedState;
+  setExplorerState: React.Dispatch<React.SetStateAction<ExplorerPersistedState>>;
   teams: SavedTeam[];
   activeTeamId: string | null;
   setActiveTeamId: (id: string | null) => void;
@@ -102,6 +140,9 @@ const DEFAULT_TEAM: SavedTeam = {
 
 export function AppProvider({ children }: { children: React.ReactNode }) {
   const [langMode, setLangModeState] = useState<LanguageMode>('es');
+  const [explorerState, setExplorerState] = useState<ExplorerPersistedState>(
+    DEFAULT_EXPLORER_STATE
+  );
   const [teams, setTeams] = useState<SavedTeam[]>([DEFAULT_TEAM]);
   const [activeTeamId, setActiveTeamId] = useState<string | null>(DEFAULT_TEAM.id);
   const [matchSession, setMatchSession] = useState<MatchSession | null>(null);
@@ -338,6 +379,8 @@ export function AppProvider({ children }: { children: React.ReactNode }) {
       value={{
         langMode,
         setLangMode,
+        explorerState,
+        setExplorerState,
         teams,
         activeTeamId,
         setActiveTeamId,
