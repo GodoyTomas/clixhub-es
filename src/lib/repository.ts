@@ -15,6 +15,7 @@ import { PAC_POWERS } from '@/data/pac-powers';
 import { RULES_UPDATED_AT, RULES_VERSION, RULE_SECTIONS, TEAM_ABILITIES } from '@/data/rules-data';
 import { SEED_EXPANSIONS, SEED_UNITS } from '@/data/seed-units';
 import {
+  fetchAllHcUnitsIndex,
   fetchFeaturedHcUnits,
   fetchHcUnitDetail,
   fetchHcUnitsBySet,
@@ -25,6 +26,7 @@ import { getSupabaseClient, isSupabaseConfigured } from './supabase';
 export interface UnitSearchFilters {
   q?: string;
   expansion?: string;
+  scope?: 'featured' | 'all';
   universe?: Universe | 'all';
   format?: FormatLegality | 'all';
   rarity?: UnitRarity | 'all';
@@ -139,7 +141,18 @@ export async function getAllUnits(expansionId?: string): Promise<Unit[]> {
 }
 
 export async function searchUnits(filters: UnitSearchFilters = {}): Promise<Unit[]> {
-  const all = await getAllUnits(filters.expansion);
+  const hasSpecificExpansion = Boolean(filters.expansion && filters.expansion !== 'all');
+  const shouldSearchAllSets =
+    !hasSpecificExpansion &&
+    (filters.scope === 'all' || Boolean((filters.q ?? '').trim().length >= 2));
+
+  let all: Unit[];
+  if (shouldSearchAllSets) {
+    const fullIndex = await fetchAllHcUnitsIndex();
+    all = fullIndex.length > 0 ? fullIndex : await getAllUnits();
+  } else {
+    all = await getAllUnits(filters.expansion);
+  }
   const q = (filters.q ?? '').trim().toLowerCase();
 
   let result = all.filter((u) => {

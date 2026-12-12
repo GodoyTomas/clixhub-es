@@ -6,12 +6,15 @@ export async function GET(request: NextRequest) {
   const { searchParams } = new URL(request.url);
   const q = searchParams.get('q') ?? undefined;
   const expansion = searchParams.get('expansion') ?? undefined;
+  const scope = (searchParams.get('scope') as 'featured' | 'all' | null) ?? undefined;
   const universe = (searchParams.get('universe') as Universe | 'all' | null) ?? undefined;
   const format = (searchParams.get('format') as FormatLegality | 'all' | null) ?? undefined;
   const rarity = (searchParams.get('rarity') as UnitRarity | 'all' | null) ?? undefined;
   const power = searchParams.get('power') ?? undefined;
   const keyword = searchParams.get('keyword') ?? undefined;
-  const sort = (searchParams.get('sort') as 'name' | 'points_asc' | 'points_desc' | 'newest' | null) ?? undefined;
+  const sort =
+    (searchParams.get('sort') as 'name' | 'points_asc' | 'points_desc' | 'newest' | null) ??
+    undefined;
 
   const minPointsRaw = searchParams.get('minPoints');
   const maxPointsRaw = searchParams.get('maxPoints');
@@ -20,6 +23,7 @@ export async function GET(request: NextRequest) {
     searchUnits({
       q,
       expansion,
+      scope,
       universe,
       format,
       rarity,
@@ -34,6 +38,8 @@ export async function GET(request: NextRequest) {
 
   return NextResponse.json({
     total: units.length,
+    searchedAllExpansions:
+      (!expansion || expansion === 'all') && (scope === 'all' || (q ?? '').trim().length >= 2),
     units,
     expansions,
   });

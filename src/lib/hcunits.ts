@@ -1,3 +1,5 @@
+import fs from 'fs';
+import path from 'path';
 import { PAC_BY_ID } from '@/data/pac-powers';
 import { translateWithGlossary } from './translator';
 import {
@@ -27,6 +29,13 @@ interface CacheEntry<T> {
 const setsCache: { entry: CacheEntry<Expansion[]> | null } = { entry: null };
 const setUnitsCache = new Map<string, CacheEntry<Unit[]>>();
 const unitDetailCache = new Map<string, CacheEntry<Unit>>();
+const globalIndexCache: { entry: CacheEntry<Unit[]> | null; inflight: Promise<Unit[]> | null } = {
+  entry: null,
+  inflight: null,
+};
+
+const GLOBAL_INDEX_PATH = path.join(process.cwd(), 'data', 'global-units-index.json');
+const GLOBAL_INDEX_TTL_MS = 24 * 60 * 60 * 1000;
 
 export const FEATURED_SET_IDS = ['av60', 'ffgc', 'xm97', 've', 'm25a'];
 
@@ -472,4 +481,73 @@ export async function fetchFeaturedHcUnits(): Promise<Unit[]> {
     if (list) combined.push(...list);
   }
   return combined;
+}
+
+/**
+ * Construye o lee desde caché el índice completo de TODAS las expansiones (339+ sets)
+ * para que las búsquedas por nombre muestren el 100% de las coincidencias históricas.
+ */
+export async function fetchAllHcUnitsIndex(forceRefresh = false): Promise<Unit[]> {
+  const now = Date.now();
+  if (!forceRefresh && globalIndexCache.entry && globalIndexCache.entry.expiresAt > now) {
+    return globalIndexCache.entry.value;
+  }
+
+  if (!forceRefresh) {
+    try {
+      if (fs.existsSync(GLOBAL_INDEX_PATH)) {
+        const stat = fs.statSync(GLOBAL_INDEX_PATH);
+        if (now - stat.mtimeMs < GLOBAL_INDEX_TTL_MS) {
+          const parsed: Unit[] = JSON.parse(fs.readFileSync(GLOBAL_INDEX_PATH, 'utf-8'));
+          if (Array.isArray(parsed) && parsed.length > 0) {
+            globalIndexCache.entry = { value: parsed, expiresAt: now + GLOBAL_INDEX_TTL_MS };
+            return parsed;
+          }
+        }
+      }
+    } catch {
+      // ignore corrupt cache file and rebuild
+    }
+  }
+
+  if (globalIndexCache.inflight) {
+    return globalIndexCache.inflight;
+  }
+
+  globalIndexCache.inflight = (async () => {
+    try {
+      const expansions = await fetchHcUnitsExpansions();
+      if (!expansions || expansions.length === 0) return [];
+
+      const allUnits: Unit[] = [];
+      const BATCH_SIZE = 16;
+
+      for (let i = 0; i < expansions.length; i += BATCH_SIZE) {
+        const batch = expansions.slice(i, i + BATCH_SIZE);
+        const batchResults = await Promise.all(
+          batch.map((exp) => fetchHcUnitsBySet(exp.id).catch(() => null))
+        );
+        for (const list of batchResults) {
+          if (list) allUnits.push(...list);
+        }
+      }
+
+      if (allUnits.length > 0) {
+        globalIndexCache.entry = { value: allUnits, expiresAt: Date.now() + GLOBAL_INDEX_TTL_MS };
+        try {
+          const dir = path.dirname(GLOBAL_INDEX_PATH);
+          if (!fs.existsSync(dir)) fs.mkdirSync(dir, { recursive: true });
+          fs.writeFileSync(GLOBAL_INDEX_PATH, JSON.stringify(allUnits));
+        } catch {
+          // non-fatal on read-only serverless fs
+        }
+      }
+
+      return allUnits;
+    } finally {
+      globalIndexCache.inflight = null;
+    }
+  })();
+
+  return globalIndexCache.inflight;
 }

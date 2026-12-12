@@ -8,7 +8,7 @@
 import fs from 'fs';
 import path from 'path';
 import {
-  fetchFeaturedHcUnits,
+  fetchAllHcUnitsIndex,
   fetchHcUnitsExpansions,
 } from '../../src/lib/hcunits';
 import { SEED_EXPANSIONS, SEED_UNITS } from '../../src/data/seed-units';
@@ -36,11 +36,11 @@ async function loadExternalFeed(): Promise<UnitsFeedPayload> {
     return JSON.parse(fs.readFileSync(localImportPath, 'utf-8')) as UnitsFeedPayload;
   }
 
-  // Pull real expansions and featured real units with real PNG photos from HCUnits API
-  console.log('[sync-units] Consultando catálogo real de expansiones y fotos en HCUnits...');
+  // Pull ALL expansions and build complete global index with real PNG photos from HCUnits API
+  console.log('[sync-units] Indexando TODAS las expansiones y fotos reales en HCUnits...');
   const [liveSets, liveUnits] = await Promise.all([
     fetchHcUnitsExpansions(),
-    fetchFeaturedHcUnits(),
+    fetchAllHcUnitsIndex(true),
   ]);
 
   if (liveSets && liveUnits.length > 0) {

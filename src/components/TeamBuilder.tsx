@@ -1,6 +1,6 @@
 'use client';
 
-import React, { useMemo, useState } from 'react';
+import React, { useEffect, useMemo, useState } from 'react';
 import { useRouter } from 'next/navigation';
 import Link from 'next/link';
 import {
@@ -41,6 +41,35 @@ export function TeamBuilder({ units }: TeamBuilderProps) {
   const [newPointLimit, setNewPointLimit] = useState(300);
   const [newFormat, setNewFormat] = useState<FormatLegality>('Modern');
   const [pickerQuery, setPickerQuery] = useState('');
+  const [pickerRemoteUnits, setPickerRemoteUnits] = useState<Unit[] | null>(null);
+
+  useEffect(() => {
+    const trimmed = pickerQuery.trim();
+    if (trimmed.length < 2) {
+      setPickerRemoteUnits(null);
+      return;
+    }
+    let cancelled = false;
+    const controller = new AbortController();
+    const timer = setTimeout(() => {
+      fetch(`/api/units?q=${encodeURIComponent(trimmed)}&scope=all`, {
+        signal: controller.signal,
+      })
+        .then((r) => (r.ok ? r.json() : null))
+        .then((d) => {
+          if (!cancelled && d && Array.isArray(d.units)) {
+            setPickerRemoteUnits(d.units);
+          }
+        })
+        .catch(() => {});
+    }, 280);
+
+    return () => {
+      cancelled = true;
+      clearTimeout(timer);
+      controller.abort();
+    };
+  }, [pickerQuery]);
 
   const activeTeam = useMemo(
     () => teams.find((t) => t.id === activeTeamId) ?? teams[0] ?? null,
@@ -62,8 +91,9 @@ export function TeamBuilder({ units }: TeamBuilderProps) {
   }, [activeTeam]);
 
   const pickerUnits = useMemo(() => {
+    const source = pickerRemoteUnits ?? units;
     const q = pickerQuery.trim().toLowerCase();
-    return units.filter((u) => {
+    return source.filter((u) => {
       if (activeTeam && !u.formats.includes(activeTeam.format)) {
         // Still allow viewing if searching specifically, otherwise prioritize legal units
         if (!q) return false;
@@ -76,7 +106,7 @@ export function TeamBuilder({ units }: TeamBuilderProps) {
         u.expansion_name.toLowerCase().includes(q)
       );
     });
-  }, [units, pickerQuery, activeTeam]);
+  }, [units, pickerRemoteUnits, pickerQuery, activeTeam]);
 
   const handleCreate = (e: React.FormEvent) => {
     e.preventDefault();

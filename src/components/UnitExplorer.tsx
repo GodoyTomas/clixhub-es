@@ -47,6 +47,8 @@ export function UnitExplorer({ initialUnits, expansions, syncStatus }: UnitExplo
 
   const [units, setUnits] = useState<Unit[]>(initialUnits);
   const [loadingExpansion, setLoadingExpansion] = useState(false);
+  const [searchingGlobal, setSearchingGlobal] = useState(false);
+  const [globalSearchActive, setGlobalSearchActive] = useState(false);
 
   const [query, setQuery] = useState('');
   const [selectedExpansion, setSelectedExpansion] = useState<string>('all');
@@ -59,32 +61,67 @@ export function UnitExplorer({ initialUnits, expansions, syncStatus }: UnitExplo
   const [showFilters, setShowFilters] = useState(false);
   const [visibleCount, setVisibleCount] = useState(PAGE_SIZE);
 
-  // Dynamically load ANY of the 339 expansions when selected!
+  // Dynamically load ANY of the 339 expansions OR search across ALL 339 expansions by name!
   useEffect(() => {
-    if (selectedExpansion === 'all') {
-      setUnits(initialUnits);
-      setVisibleCount(PAGE_SIZE);
-      return;
+    const trimmed = query.trim();
+
+    if (selectedExpansion !== 'all') {
+      let cancelled = false;
+      setGlobalSearchActive(false);
+      setSearchingGlobal(false);
+      setLoadingExpansion(true);
+      fetch(`/api/units?expansion=${encodeURIComponent(selectedExpansion)}`)
+        .then((res) => (res.ok ? res.json() : null))
+        .then((data) => {
+          if (!cancelled && data && Array.isArray(data.units)) {
+            setUnits(data.units);
+            setVisibleCount(PAGE_SIZE);
+          }
+        })
+        .finally(() => {
+          if (!cancelled) setLoadingExpansion(false);
+        });
+      return () => {
+        cancelled = true;
+      };
     }
 
-    let cancelled = false;
-    setLoadingExpansion(true);
-    fetch(`/api/units?expansion=${encodeURIComponent(selectedExpansion)}`)
-      .then((res) => (res.ok ? res.json() : null))
-      .then((data) => {
-        if (!cancelled && data && Array.isArray(data.units)) {
-          setUnits(data.units);
-          setVisibleCount(PAGE_SIZE);
-        }
-      })
-      .finally(() => {
-        if (!cancelled) setLoadingExpansion(false);
-      });
+    // When expansion is 'all' and user types 2+ chars, query ALL 339 expansions!
+    if (trimmed.length >= 2) {
+      let cancelled = false;
+      const controller = new AbortController();
+      const timer = setTimeout(() => {
+        setSearchingGlobal(true);
+        fetch(`/api/units?q=${encodeURIComponent(trimmed)}&scope=all`, {
+          signal: controller.signal,
+        })
+          .then((res) => (res.ok ? res.json() : null))
+          .then((data) => {
+            if (!cancelled && data && Array.isArray(data.units)) {
+              setUnits(data.units);
+              setGlobalSearchActive(Boolean(data.searchedAllExpansions));
+              // Show all or generous chunk immediately so all name matches are visible
+              setVisibleCount(Math.max(120, data.units.length <= 200 ? data.units.length : 120));
+            }
+          })
+          .catch(() => {})
+          .finally(() => {
+            if (!cancelled) setSearchingGlobal(false);
+          });
+      }, 280);
 
-    return () => {
-      cancelled = true;
-    };
-  }, [selectedExpansion, initialUnits]);
+      return () => {
+        cancelled = true;
+        clearTimeout(timer);
+        controller.abort();
+      };
+    }
+
+    setGlobalSearchActive(false);
+    setSearchingGlobal(false);
+    setUnits(initialUnits);
+    setVisibleCount(PAGE_SIZE);
+  }, [selectedExpansion, query, initialUnits]);
 
   const filteredUnits = useMemo(() => {
     const q = query.trim().toLowerCase();
@@ -363,14 +400,20 @@ export function UnitExplorer({ initialUnits, expansions, syncStatus }: UnitExplo
       {/* Results Header & Sort */}
       <div className="flex flex-wrap items-center justify-between gap-2 text-xs text-slate-400">
         <div className="flex items-center gap-2">
-          {loadingExpansion ? (
+          {loadingExpansion || searchingGlobal ? (
             <span className="inline-flex items-center gap-1.5 text-sky-300 font-semibold">
-              <Loader2 className="w-3.5 h-3.5 animate-spin" /> Cargando figuras reales de la expansión...
+              <Loader2 className="w-3.5 h-3.5 animate-spin" />
+              {searchingGlobal
+                ? `Buscando todas las coincidencias en las ${expansions.length} expansiones...`
+                : 'Cargando figuras reales de la expansión...'}
             </span>
           ) : (
             <span>
               Mostrando <strong className="text-white">{visibleUnits.length}</strong> de{' '}
-              <strong className="text-white">{filteredUnits.length}</strong> unidades
+              <strong className="text-white">{filteredUnits.length}</strong>{' '}
+              {globalSearchActive
+                ? `coincidencias en todas las ${expansions.length} expansiones`
+                : 'unidades'}
             </span>
           )}
           {(activeFiltersCount > 0 || query) && (
@@ -592,13 +635,20 @@ export function UnitExplorer({ initialUnits, expansions, syncStatus }: UnitExplo
           </div>
 
           {visibleCount < filteredUnits.length && (
-            <div className="text-center pt-2">
+            <div className="flex flex-wrap items-center justify-center gap-2.5 pt-2">
               <button
                 type="button"
-                onClick={() => setVisibleCount((c) => c + PAGE_SIZE)}
-                className="px-6 py-2.5 rounded-xl bg-surface-900 hover:bg-surface-800 border border-surface-700 text-sky-300 font-bold text-sm transition"
+                onClick={() => setVisibleCount((c) => c + PAGE_SIZE * 2)}
+                className="px-5 py-2.5 rounded-xl bg-surface-900 hover:bg-surface-800 border border-surface-700 text-sky-300 font-bold text-sm transition"
               >
-                Cargar más figuras ({filteredUnits.length - visibleCount} restantes)
+                Cargar más ({filteredUnits.length - visibleCount} restantes)
+              </button>
+              <button
+                type="button"
+                onClick={() => setVisibleCount(filteredUnits.length)}
+                className="px-5 py-2.5 rounded-xl bg-sky-500/15 hover:bg-sky-500/25 border border-sky-500/40 text-sky-200 font-bold text-sm transition"
+              >
+                Mostrar todas ({filteredUnits.length})
               </button>
             </div>
           )}
