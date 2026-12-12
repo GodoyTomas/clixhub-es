@@ -1,4 +1,4 @@
-const CACHE_NAME = 'clixhub-es-v1';
+const CACHE_NAME = 'clixhub-es-v2';
 const CORE_ASSETS = [
   '/',
   '/teams',
@@ -31,6 +31,9 @@ self.addEventListener('fetch', (event) => {
   const url = new URL(request.url);
   if (url.origin !== self.location.origin) return;
 
+  // Never serve stale bundles on localhost
+  if (url.hostname === 'localhost' || url.hostname === '127.0.0.1') return;
+
   // Network-first for API and navigation; cache fallback for offline tabletop use
   if (url.pathname.startsWith('/api/') || request.mode === 'navigate') {
     event.respondWith(
@@ -47,7 +50,7 @@ self.addEventListener('fetch', (event) => {
     return;
   }
 
-  // Stale-while-revalidate for static assets
+  // Stale-while-revalidate for static assets in production
   event.respondWith(
     caches.match(request).then((cached) => {
       const fetchPromise = fetch(request)

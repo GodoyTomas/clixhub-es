@@ -44,6 +44,7 @@ const PAGE_SIZE = 36;
 
 export function UnitExplorer({ initialUnits, expansions, syncStatus }: UnitExplorerProps) {
   const {
+    hydrated,
     teams,
     activeTeamId,
     addUnitToTeam,
@@ -99,23 +100,36 @@ export function UnitExplorer({ initialUnits, expansions, syncStatus }: UnitExplo
       visibleCount: typeof updater === 'function' ? updater(prev.visibleCount) : updater,
     }));
 
-  // Restore scroll position smoothly when returning from a unit detail page
+  // Restore scroll position smoothly once hydrated and units are ready
+  const [scrollRestored, setScrollRestored] = useState(false);
   useEffect(() => {
+    if (!hydrated || scrollRestored || loadingExpansion || searchingGlobal) return;
     if (scrollY > 0) {
+      setScrollRestored(true);
       requestAnimationFrame(() => {
         window.scrollTo({ top: scrollY, behavior: 'instant' as ScrollBehavior });
       });
+    } else {
+      setScrollRestored(true);
     }
-    // Only on initial mount back to explorer
-    // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, []);
+  }, [hydrated, scrollRestored, loadingExpansion, searchingGlobal, scrollY]);
 
   const rememberScroll = () => {
-    setExplorerState((prev) => ({ ...prev, scrollY: window.scrollY }));
+    const y = window.scrollY;
+    setExplorerState((prev) => ({ ...prev, scrollY: y }));
+    try {
+      const { cachedUnits: _u, cachedKey: _k, ...serializable } = explorerState;
+      sessionStorage.setItem(
+        'clixhub_explorer_v1',
+        JSON.stringify({ ...serializable, scrollY: y })
+      );
+    } catch {}
   };
 
   // Dynamically load ANY of the 339 expansions OR search across ALL 339 expansions by name!
   useEffect(() => {
+    if (!hydrated) return;
+
     const trimmed = query.trim();
     const currentKey =
       selectedExpansion !== 'all'
@@ -192,14 +206,16 @@ export function UnitExplorer({ initialUnits, expansions, syncStatus }: UnitExplo
     }
 
     setSearchingGlobal(false);
-    setExplorerState((prev) => ({
-      ...prev,
-      cachedUnits: null,
-      cachedKey: 'featured',
-      globalSearchActive: false,
-      visibleCount: PAGE_SIZE,
-    }));
-  }, [selectedExpansion, query, cachedKey, cachedUnits, setExplorerState]);
+    if (cachedUnits !== null || cachedKey !== 'featured' || globalSearchActive) {
+      setExplorerState((prev) => ({
+        ...prev,
+        cachedUnits: null,
+        cachedKey: 'featured',
+        globalSearchActive: false,
+        visibleCount: PAGE_SIZE,
+      }));
+    }
+  }, [hydrated, selectedExpansion, query, cachedKey, cachedUnits, globalSearchActive, setExplorerState]);
 
   const filteredUnits = useMemo(() => {
     const q = query.trim().toLowerCase();

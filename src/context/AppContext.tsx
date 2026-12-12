@@ -47,6 +47,7 @@ export const DEFAULT_EXPLORER_STATE: ExplorerPersistedState = {
 };
 
 interface AppContextValue {
+  hydrated: boolean;
   langMode: LanguageMode;
   setLangMode: (mode: LanguageMode) => void;
   explorerState: ExplorerPersistedState;
@@ -76,6 +77,7 @@ const STORAGE_KEYS = {
   TEAMS: 'clixhub_teams_v2',
   MATCH: 'clixhub_match_v2',
   PHOTOS: 'clixhub_custom_photos_v1',
+  EXPLORER: 'clixhub_explorer_v1',
 };
 
 const DEFAULT_TEAM: SavedTeam = {
@@ -186,12 +188,34 @@ export function AppProvider({ children }: { children: React.ReactNode }) {
       if (savedPhotosRaw) {
         setCustomPhotos(JSON.parse(savedPhotosRaw));
       }
+
+      const savedExplorerRaw = sessionStorage.getItem(STORAGE_KEYS.EXPLORER);
+      if (savedExplorerRaw) {
+        const parsed = JSON.parse(savedExplorerRaw);
+        if (parsed && typeof parsed === 'object') {
+          setExplorerState((prev) => ({
+            ...prev,
+            ...parsed,
+            // Preserve in-memory cachedUnits if already loaded during SPA navigation
+            cachedUnits: prev.cachedUnits,
+            cachedKey: prev.cachedKey,
+          }));
+        }
+      }
     } catch {
-      // ignore localStorage parse errors
+      // ignore localStorage/sessionStorage parse errors
     } finally {
       setHydrated(true);
     }
   }, []);
+
+  useEffect(() => {
+    if (!hydrated) return;
+    try {
+      const { cachedUnits: _omitUnits, cachedKey: _omitKey, ...serializable } = explorerState;
+      sessionStorage.setItem(STORAGE_KEYS.EXPLORER, JSON.stringify(serializable));
+    } catch {}
+  }, [explorerState, hydrated]);
 
   useEffect(() => {
     if (!hydrated) return;
@@ -377,6 +401,7 @@ export function AppProvider({ children }: { children: React.ReactNode }) {
   return (
     <AppContext.Provider
       value={{
+        hydrated,
         langMode,
         setLangMode,
         explorerState,
