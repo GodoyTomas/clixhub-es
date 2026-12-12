@@ -1,0 +1,395 @@
+'use client';
+
+import React, { useMemo, useState } from 'react';
+import {
+  Crosshair,
+  Footprints,
+  Heart,
+  Minus,
+  Plus,
+  RotateCcw,
+  Shield,
+  Skull,
+  Sparkles,
+  Swords,
+  Table2,
+  Wind,
+  Zap,
+} from 'lucide-react';
+import { getPacPower, POWER_COLOR_STYLES, SLOT_LABELS_ES } from '@/data/pac-powers';
+import { useApp } from '@/context/AppContext';
+import { CombatStatCell, PowerSlot, Unit } from '@/types/heroclix';
+
+interface InteractiveDialProps {
+  unit: Unit;
+  initialClick?: number;
+  controlledClick?: number;
+  onClickChange?: (click: number) => void;
+  compact?: boolean;
+}
+
+const SLOTS: PowerSlot[] = ['speed', 'attack', 'defense', 'damage'];
+
+function SlotIcon({ slot, unit }: { slot: PowerSlot; unit: Unit }) {
+  if (slot === 'speed') {
+    return unit.combat_symbols.speed === 'wing' ? (
+      <Wind className="w-4 h-4" />
+    ) : (
+      <Footprints className="w-4 h-4" />
+    );
+  }
+  if (slot === 'attack') {
+    return unit.combat_symbols.attack === 'sharpshooter' ? (
+      <Crosshair className="w-4 h-4" />
+    ) : (
+      <Swords className="w-4 h-4" />
+    );
+  }
+  if (slot === 'defense') return <Shield className="w-4 h-4" />;
+  return <Zap className="w-4 h-4" />;
+}
+
+export function InteractiveDial({
+  unit,
+  initialClick = 1,
+  controlledClick,
+  onClickChange,
+  compact = false,
+}: InteractiveDialProps) {
+  const { langMode } = useApp();
+  const [internalClick, setInternalClick] = useState<number>(initialClick);
+  const [selectedSlot, setSelectedSlot] = useState<PowerSlot | null>('speed');
+  const [showFullTable, setShowFullTable] = useState(false);
+
+  const currentClick = controlledClick ?? internalClick;
+  const maxClicks = unit.dial.length;
+  const isKO = currentClick > maxClicks;
+
+  const setClick = (next: number) => {
+    const clamped = Math.max(1, Math.min(maxClicks + 1, next));
+    if (onClickChange) {
+      onClickChange(clamped);
+    } else {
+      setInternalClick(clamped);
+    }
+  };
+
+  const clickData = useMemo(
+    () => unit.dial.find((d) => d.click === currentClick) ?? null,
+    [unit.dial, currentClick]
+  );
+
+  const resolveCellInfo = (slot: PowerSlot, cell: CombatStatCell) => {
+    if (cell.color === 'white' && cell.special_power_id) {
+      const sp = unit.special_powers.find((s) => s.id === cell.special_power_id);
+      if (sp) {
+        return {
+          isSpecial: true,
+          titleEs: sp.name_es ?? sp.name_en,
+          titleEn: sp.name_en,
+          descEs: sp.description_es ?? sp.description_en,
+          descEn: sp.description_en,
+          actionType: 'PODER ESPECIAL',
+        };
+      }
+    }
+    const pac = getPacPower(slot, cell.color, cell.power_id);
+    if (pac) {
+      return {
+        isSpecial: false,
+        titleEs: pac.name_es,
+        titleEn: pac.name_en,
+        descEs: pac.description_es,
+        descEn: pac.description_en,
+        actionType: pac.action_type ?? 'ESTÁNDAR',
+      };
+    }
+    return null;
+  };
+
+  const activeInfo =
+    clickData && selectedSlot ? resolveCellInfo(selectedSlot, clickData[selectedSlot]) : null;
+
+  return (
+    <div className="bg-surface-900 border border-surface-700/80 rounded-2xl p-4 space-y-4">
+      {/* Header + Starting Lines */}
+      <div className="flex flex-wrap items-center justify-between gap-2">
+        <div className="flex items-center gap-2">
+          <span className="text-xs font-bold uppercase tracking-wider text-sky-400">
+            Dial Interactivo
+          </span>
+          <span className="text-xs px-2 py-0.5 rounded-full bg-surface-800 border border-surface-700 text-slate-300 font-mono">
+            {isKO ? 'KO' : `Clic ${currentClick} / ${maxClicks}`}
+          </span>
+          {clickData?.is_stop_click && (
+            <span className="text-[11px] font-black px-2 py-0.5 rounded-full bg-red-600/20 border border-red-500 text-red-300">
+              STOP
+            </span>
+          )}
+        </div>
+
+        {/* Starting Lines */}
+        <div className="flex flex-wrap items-center gap-1.5">
+          {unit.point_values.map((pts, idx) => {
+            const startClick = unit.starting_lines[idx] ?? 1;
+            const activeStart = currentClick === startClick;
+            return (
+              <button
+                key={`${pts}-${startClick}`}
+                type="button"
+                onClick={() => setClick(startClick)}
+                className={`text-xs font-bold px-2.5 py-1 rounded-lg border transition ${
+                  activeStart
+                    ? 'bg-emerald-500/20 border-emerald-400 text-emerald-300'
+                    : 'bg-surface-800 border-surface-700 text-slate-300 hover:border-slate-500'
+                }`}
+              >
+                {pts} pts (C{startClick})
+              </button>
+            );
+          })}
+          {!compact && (
+            <button
+              type="button"
+              onClick={() => setShowFullTable((v) => !v)}
+              className="text-xs font-semibold px-2.5 py-1 rounded-lg bg-surface-800 hover:bg-surface-700 border border-surface-700 text-slate-300 flex items-center gap-1"
+            >
+              <Table2 className="w-3.5 h-3.5" />
+              {showFullTable ? 'Ocultar tabla' : 'Dial completo'}
+            </button>
+          )}
+        </div>
+      </div>
+
+      {/* Main 4 Combat Values */}
+      {isKO ? (
+        <div className="py-8 rounded-xl bg-red-950/30 border border-red-800/50 flex flex-col items-center justify-center gap-2 text-center">
+          <Skull className="w-10 h-10 text-red-400" />
+          <p className="font-black text-xl text-red-300 tracking-wide">FIGURA EN KO</p>
+          <p className="text-xs text-slate-400">
+            Tocá &ldquo;Curar&rdquo; o seleccioná un clic para volver al dial.
+          </p>
+        </div>
+      ) : (
+        clickData && (
+          <div className="grid grid-cols-4 gap-2 sm:gap-3">
+            {SLOTS.map((slot) => {
+              const cell = clickData[slot];
+              const style = POWER_COLOR_STYLES[cell.color];
+              const info = resolveCellInfo(slot, cell);
+              const isSelected = selectedSlot === slot;
+              return (
+                <button
+                  key={slot}
+                  type="button"
+                  onClick={() => setSelectedSlot(slot)}
+                  className={`relative flex flex-col items-center justify-between rounded-xl p-2.5 sm:p-3 border-2 transition cursor-pointer ${
+                    style.bg
+                  } ${style.text} ${
+                    isSelected
+                      ? 'border-white ring-4 ' + style.ring + ' scale-[1.02]'
+                      : style.border + ' opacity-95 hover:opacity-100'
+                  }`}
+                >
+                  <div className="flex items-center gap-1 text-[10px] sm:text-xs font-bold uppercase opacity-90">
+                    <SlotIcon slot={slot} unit={unit} />
+                    <span className="hidden sm:inline">{SLOT_LABELS_ES[slot]}</span>
+                  </div>
+                  <div className="text-2xl sm:text-3xl font-black leading-none my-1.5 font-mono">
+                    {cell.value ?? '-'}
+                  </div>
+                  <div className="text-[10px] font-bold truncate w-full text-center opacity-95">
+                    {info
+                      ? langMode === 'en'
+                        ? info.titleEn
+                        : info.titleEs.split(' (')[0]
+                      : '—'}
+                  </div>
+                  {cell.color === 'white' && (
+                    <Sparkles className="w-3.5 h-3.5 absolute top-1.5 right-1.5 text-sky-600" />
+                  )}
+                </button>
+              );
+            })}
+          </div>
+        )
+      )}
+
+      {/* Click Turning Controls */}
+      <div className="flex flex-wrap items-center justify-between gap-2">
+        <div className="flex items-center gap-2">
+          <button
+            type="button"
+            onClick={() => setClick(currentClick - 1)}
+            disabled={currentClick <= 1}
+            className="flex items-center gap-1.5 px-3 py-2 rounded-xl bg-emerald-600/20 hover:bg-emerald-600/35 disabled:opacity-40 border border-emerald-500/40 text-emerald-300 text-xs font-bold transition"
+          >
+            <Heart className="w-3.5 h-3.5" />
+            <Minus className="w-3 h-3" /> Curar
+          </button>
+          <button
+            type="button"
+            onClick={() => setClick(currentClick + 1)}
+            disabled={isKO}
+            className="flex items-center gap-1.5 px-3 py-2 rounded-xl bg-rose-600/20 hover:bg-rose-600/35 disabled:opacity-40 border border-rose-500/40 text-rose-300 text-xs font-bold transition"
+          >
+            <Plus className="w-3 h-3" /> Daño (+1 clic)
+          </button>
+          <button
+            type="button"
+            onClick={() => setClick(initialClick)}
+            className="p-2 rounded-xl bg-surface-800 hover:bg-surface-700 border border-surface-700 text-slate-300 transition"
+            title="Reiniciar al clic inicial"
+          >
+            <RotateCcw className="w-4 h-4" />
+          </button>
+        </div>
+
+        {/* Click Number Strip */}
+        <div className="flex items-center gap-1 overflow-x-auto max-w-full py-0.5">
+          {unit.dial.map((c) => {
+            const isStart = unit.starting_lines.includes(c.click);
+            const active = currentClick === c.click;
+            return (
+              <button
+                key={c.click}
+                type="button"
+                onClick={() => setClick(c.click)}
+                className={`w-7 h-7 rounded-lg text-xs font-mono font-bold border transition shrink-0 ${
+                  active
+                    ? 'bg-sky-500 text-slate-950 border-sky-300 scale-105'
+                    : c.is_stop_click
+                    ? 'bg-red-950/60 text-red-300 border-red-500/70 hover:bg-red-900/60'
+                    : isStart
+                    ? 'bg-emerald-950/50 text-emerald-300 border-emerald-600/70 hover:bg-emerald-900/50'
+                    : 'bg-surface-800 text-slate-300 border-surface-700 hover:border-slate-500'
+                }`}
+                title={
+                  c.is_stop_click
+                    ? `Clic ${c.click} (STOP)`
+                    : isStart
+                    ? `Clic ${c.click} (Línea inicial)`
+                    : `Clic ${c.click}`
+                }
+              >
+                {c.click}
+              </button>
+            );
+          })}
+          <button
+            type="button"
+            onClick={() => setClick(maxClicks + 1)}
+            className={`px-2 h-7 rounded-lg text-[11px] font-bold border transition shrink-0 ${
+              isKO
+                ? 'bg-red-600 text-white border-red-400'
+                : 'bg-surface-800 text-red-400 border-surface-700 hover:border-red-500/60'
+            }`}
+          >
+            KO
+          </button>
+        </div>
+      </div>
+
+      {/* Selected Power Explanation */}
+      {!isKO && selectedSlot && clickData && (
+        <div className="rounded-xl bg-surface-950/80 border border-surface-700/80 p-3.5 space-y-1.5">
+          {activeInfo ? (
+            <>
+              <div className="flex flex-wrap items-center justify-between gap-2">
+                <div className="flex items-center gap-2">
+                  <span
+                    className={`w-3 h-3 rounded-full ${
+                      POWER_COLOR_STYLES[clickData[selectedSlot].color].bg
+                    } border border-white/40`}
+                  />
+                  <h4 className="font-bold text-sm text-white">
+                    {langMode === 'en' ? activeInfo.titleEn : activeInfo.titleEs}
+                  </h4>
+                  {langMode === 'dual' && activeInfo.titleEs !== activeInfo.titleEn && (
+                    <span className="text-xs text-slate-400">({activeInfo.titleEn})</span>
+                  )}
+                </div>
+                <span className="text-[10px] font-bold uppercase px-2 py-0.5 rounded bg-surface-800 text-sky-300 border border-surface-700">
+                  {SLOT_LABELS_ES[selectedSlot]} · {activeInfo.actionType}
+                </span>
+              </div>
+
+              {(langMode === 'es' || langMode === 'dual') && (
+                <p className="text-xs sm:text-sm text-slate-200 leading-relaxed">
+                  {activeInfo.descEs}
+                </p>
+              )}
+              {langMode === 'dual' && (
+                <p className="text-xs text-slate-400 italic border-t border-surface-800 pt-1.5 mt-1.5">
+                  EN: {activeInfo.descEn}
+                </p>
+              )}
+              {langMode === 'en' && (
+                <p className="text-xs sm:text-sm text-slate-200 leading-relaxed">
+                  {activeInfo.descEn}
+                </p>
+              )}
+            </>
+          ) : (
+            <p className="text-xs text-slate-400">
+              <strong>{SLOT_LABELS_ES[selectedSlot]}:</strong> Sin poder activo en el clic{' '}
+              {currentClick}. Tocá cualquier casilla de color para ver su regla en español.
+            </p>
+          )}
+        </div>
+      )}
+
+      {/* Full Dial Table View */}
+      {showFullTable && (
+        <div className="overflow-x-auto rounded-xl border border-surface-700">
+          <table className="w-full text-center text-xs font-mono">
+            <thead>
+              <tr className="bg-surface-800 text-slate-300 border-b border-surface-700">
+                <th className="py-2 px-2 text-left font-sans">Valor</th>
+                {unit.dial.map((c) => (
+                  <th
+                    key={c.click}
+                    onClick={() => setClick(c.click)}
+                    className={`py-2 px-2 cursor-pointer transition ${
+                      currentClick === c.click ? 'bg-sky-500 text-slate-950' : 'hover:bg-surface-700'
+                    }`}
+                  >
+                    C{c.click}
+                    {c.is_stop_click ? '★' : ''}
+                  </th>
+                ))}
+              </tr>
+            </thead>
+            <tbody>
+              {SLOTS.map((slot) => (
+                <tr key={slot} className="border-b border-surface-800 last:border-b-0">
+                  <td className="py-2 px-2 text-left font-sans font-semibold text-slate-300 bg-surface-900">
+                    {SLOT_LABELS_ES[slot]}
+                  </td>
+                  {unit.dial.map((c) => {
+                    const cell = c[slot];
+                    const st = POWER_COLOR_STYLES[cell.color];
+                    return (
+                      <td
+                        key={`${slot}-${c.click}`}
+                        onClick={() => {
+                          setClick(c.click);
+                          setSelectedSlot(slot);
+                        }}
+                        className={`py-2 px-2 font-black cursor-pointer ${st.bg} ${st.text} ${
+                          currentClick === c.click ? 'ring-2 ring-inset ring-white' : ''
+                        }`}
+                      >
+                        {cell.value ?? '-'}
+                      </td>
+                    );
+                  })}
+                </tr>
+              ))}
+            </tbody>
+          </table>
+        </div>
+      )}
+    </div>
+  );
+}

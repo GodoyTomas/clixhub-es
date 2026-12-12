@@ -1,0 +1,218 @@
+export type PowerSlot = 'speed' | 'attack' | 'defense' | 'damage';
+
+export type PowerColor =
+  | 'red'
+  | 'orange'
+  | 'yellow'
+  | 'lightgreen'
+  | 'darkgreen'
+  | 'lightblue'
+  | 'darkblue'
+  | 'purple'
+  | 'pink'
+  | 'brown'
+  | 'black'
+  | 'gray'
+  | 'white'
+  | 'none';
+
+export type LanguageMode = 'es' | 'en' | 'dual';
+
+export type FormatLegality = 'Modern' | 'Silver' | 'Golden' | 'Pulp';
+
+export type UnitRarity =
+  | 'Common'
+  | 'Uncommon'
+  | 'Rare'
+  | 'Super Rare'
+  | 'Chase'
+  | 'Prime'
+  | 'LE'
+  | 'Legacy';
+
+export type Universe = 'Marvel' | 'DC' | 'Indy' | 'Other';
+
+export type BaseSize = 'single' | 'peanut' | '2x2' | '3x3' | 'colossal';
+
+export interface PacPower {
+  id: string;
+  slot: PowerSlot;
+  color: Exclude<PowerColor, 'white' | 'none'>;
+  name_en: string;
+  name_es: string;
+  action_type?: string;
+  summary_es: string;
+  description_en: string;
+  description_es: string;
+  version: string;
+}
+
+export interface CombatStatCell {
+  value: number | '★' | null;
+  color: PowerColor;
+  power_id?: string; // standard PAC power id or special power id
+  special_power_id?: string;
+}
+
+export interface DialClick {
+  click: number;
+  starting_line?: 'green' | 'orange' | 'blue' | 'red';
+  is_stop_click?: boolean;
+  speed: CombatStatCell;
+  attack: CombatStatCell;
+  defense: CombatStatCell;
+  damage: CombatStatCell;
+}
+
+export interface UnitTrait {
+  id: string;
+  name_en: string;
+  name_es?: string;
+  description_en: string;
+  description_es?: string;
+  icon?: 'star' | 'rally' | 'location' | 'bystander';
+}
+
+export interface UnitSpecialPower {
+  id: string;
+  slot: PowerSlot;
+  name_en: string;
+  name_es?: string;
+  description_en: string;
+  description_es?: string;
+}
+
+export interface ImprovedAbility {
+  type: 'movement' | 'targeting';
+  codes: string[];
+  description_en: string;
+  description_es: string;
+}
+
+export interface Expansion {
+  id: string;
+  code: string;
+  name: string;
+  universe: Universe;
+  release_date: string;
+  formats: FormatLegality[];
+  unit_count: number;
+  accent_color: string;
+}
+
+export interface Unit {
+  id: string;
+  unit_code: string;
+  expansion_id: string;
+  expansion_code: string;
+  expansion_name: string;
+  collector_number: string;
+  name: string;
+  real_name?: string;
+  universe: Universe;
+  rarity: UnitRarity;
+  point_values: number[];
+  starting_lines: number[]; // 1-indexed click number matching point_values
+  range: number;
+  targets: number;
+  base_size: BaseSize;
+  combat_symbols: {
+    speed: 'boot' | 'wing' | 'dolphin' | 'transporter';
+    attack: 'fist' | 'sharpshooter' | 'duo';
+    defense: 'shield' | 'indomitable' | 'giant' | 'colossal';
+    damage: 'starburst' | 'giant' | 'tiny' | 'colossal';
+  };
+  keywords: string[];
+  team_abilities: string[];
+  improved_abilities?: ImprovedAbility[];
+  traits: UnitTrait[];
+  special_powers: UnitSpecialPower[];
+  dial: DialClick[];
+  formats: FormatLegality[];
+  image_url: string;
+  sculpt_photo_note?: string;
+  card_image_url?: string;
+  source_url?: string;
+  updated_at: string;
+}
+
+export interface TeamAbility {
+  id: string;
+  name_en: string;
+  name_es: string;
+  universe: Universe | 'Generic';
+  uncopyable?: boolean;
+  description_en: string;
+  description_es: string;
+}
+
+export interface RuleSection {
+  id: string;
+  category: 'core' | 'combat' | 'movement' | 'terrain' | 'team' | 'keyphrase' | 'formats';
+  section_number: string;
+  title_en: string;
+  title_es: string;
+  summary_es: string;
+  content_en: string;
+  content_es: string;
+  keywords: string[];
+  version: string;
+  updated_at: string;
+}
+
+export interface TeamMember {
+  instanceId: string;
+  unitId: string;
+  unitCode: string;
+  name: string;
+  expansionCode: string;
+  imageUrl: string;
+  selectedPoints: number;
+  startingClick: number;
+  keywords: string[];
+  teamAbilities: string[];
+}
+
+export interface SavedTeam {
+  id: string;
+  name: string;
+  format: FormatLegality;
+  pointLimit: number;
+  members: TeamMember[];
+  notes?: string;
+  createdAt: string;
+  updatedAt: string;
+}
+
+export interface MatchUnitState {
+  instanceId: string;
+  unitId: string;
+  name: string;
+  points: number;
+  startingClick: number;
+  currentClick: number; // > dial.length means KO
+  actionTokens: 0 | 1 | 2;
+  isKO: boolean;
+  notes?: string;
+}
+
+export interface MatchSession {
+  teamName: string;
+  turnNumber: number;
+  myVictoryPoints: number;
+  opponentVictoryPoints: number;
+  timerSecondsRemaining: number;
+  timerDurationSeconds: number;
+  units: MatchUnitState[];
+  updatedAt: string;
+}
+
+export interface SyncStatusInfo {
+  mode: 'supabase' | 'local';
+  lastRulesSync: string;
+  rulesVersion: string;
+  lastUnitsSync: string;
+  totalExpansions: number;
+  totalUnits: number;
+  translatorMode: 'gemini+cache' | 'glossary-local';
+}

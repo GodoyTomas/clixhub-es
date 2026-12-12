@@ -1,0 +1,32 @@
+name: ClixHub ES — Sincronización Semanal de Unidades y Reglas
+
+on:
+  schedule:
+    # Todos los lunes a las 06:00 UTC (detecta nuevas expansiones y PDFs de WizKids)
+    - cron: '0 6 * * 1'
+  workflow_dispatch:
+
+jobs:
+  sync:
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout repositorio
+        uses: actions/checkout@v4
+
+      - name: Configurar Node.js 20
+        uses: actions/setup-node@v4
+        with:
+          node-version: '20'
+          cache: 'npm'
+
+      - name: Instalar dependencias
+        run: npm ci
+
+      - name: Sincronizar Reglas Oficiales (WizKids) y Catálogo de Unidades
+        env:
+          NEXT_PUBLIC_SUPABASE_URL: ${{ secrets.NEXT_PUBLIC_SUPABASE_URL }}
+          NEXT_PUBLIC_SUPABASE_ANON_KEY: ${{ secrets.NEXT_PUBLIC_SUPABASE_ANON_KEY }}
+          SUPABASE_SERVICE_ROLE_KEY: ${{ secrets.SUPABASE_SERVICE_ROLE_KEY }}
+          GEMINI_API_KEY: ${{ secrets.GEMINI_API_KEY }}
+          UNITS_FEED_URL: ${{ secrets.UNITS_FEED_URL }}
+        run: npm run sync:all

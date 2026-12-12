@@ -1,0 +1,52 @@
+{
+  "name": "ClixHub ES — HeroClix en Español",
+  "short_name": "ClixHub ES",
+  "description": "Buscador de unidades HeroClix de todas las expansiones, fotos reales, dial interactivo, traductor de habilidades al español, armador de equipos, asistente de partida y reglamento.",
+  "start_url": "/",
+  "display": "standalone",
+  "background_color": "#090b10",
+  "theme_color": "#090b10",
+  "orientation": "portrait-primary",
+  "lang": "es",
+  "categories": ["games", "entertainment", "utilities"],
+  "icons": [
+    {
+      "src": "/icons/icon.svg",
+      "sizes": "any",
+      "type": "image/svg+xml",
+      "purpose": "any"
+    },
+    {
+      "src": "/icons/icon-maskable.svg",
+      "sizes": "any",
+      "type": "image/svg+xml",
+      "purpose": "maskable"
+    }
+  ],
+  "shortcuts": [
+    {
+      "name": "Buscador de Unidades",
+      "short_name": "Unidades",
+      "url": "/",
+      "description": "Buscar figuras de todas las expansiones"
+    },
+    {
+      "name": "Armador de Equipos",
+      "short_name": "Equipos",
+      "url": "/teams",
+      "description": "Armar equipos y validar temas"
+    },
+    {
+      "name": "Asistente de Partida",
+      "short_name": "Partida",
+      "url": "/play",
+      "description": "Dial en vivo, tokens y reloj de torneo"
+    },
+    {
+      "name": "Reglas y PAC",
+      "short_name": "Reglas",
+      "url": "/rules",
+      "description": "Consultar PAC y reglamento en español"
+    }
+  ]
+}

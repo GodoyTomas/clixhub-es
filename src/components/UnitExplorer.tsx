@@ -1,0 +1,548 @@
+'use client';
+
+import React, { useEffect, useMemo, useState } from 'react';
+import Link from 'next/link';
+import {
+  Database,
+  Filter,
+  Loader2,
+  Plus,
+  RefreshCw,
+  Search,
+  Sparkles,
+  X,
+} from 'lucide-react';
+import { PAC_POWERS, POWER_COLOR_STYLES } from '@/data/pac-powers';
+import { useApp } from '@/context/AppContext';
+import {
+  Expansion,
+  FormatLegality,
+  SyncStatusInfo,
+  Unit,
+  UnitRarity,
+  Universe,
+} from '@/types/heroclix';
+
+interface UnitExplorerProps {
+  initialUnits: Unit[];
+  expansions: Expansion[];
+  syncStatus: SyncStatusInfo;
+}
+
+const RARITY_STYLES: Record<UnitRarity, string> = {
+  Common: 'bg-slate-700/90 text-slate-100',
+  Uncommon: 'bg-emerald-600/30 text-emerald-200 border border-emerald-500/50',
+  Rare: 'bg-slate-200/20 text-white border border-slate-300/50',
+  'Super Rare': 'bg-amber-500/25 text-amber-200 border border-amber-400/60',
+  Chase: 'bg-amber-900/60 text-amber-200 border border-amber-500/70',
+  Prime: 'bg-emerald-500/25 text-emerald-200 border border-emerald-400',
+  LE: 'bg-purple-500/25 text-purple-200 border border-purple-400/60',
+  Legacy: 'bg-sky-500/25 text-sky-200 border border-sky-400/60',
+};
+
+const PAGE_SIZE = 36;
+
+export function UnitExplorer({ initialUnits, expansions, syncStatus }: UnitExplorerProps) {
+  const { teams, activeTeamId, addUnitToTeam, customPhotos } = useApp();
+
+  const [units, setUnits] = useState<Unit[]>(initialUnits);
+  const [loadingExpansion, setLoadingExpansion] = useState(false);
+
+  const [query, setQuery] = useState('');
+  const [selectedExpansion, setSelectedExpansion] = useState<string>('all');
+  const [selectedUniverse, setSelectedUniverse] = useState<Universe | 'all'>('all');
+  const [selectedFormat, setSelectedFormat] = useState<FormatLegality | 'all'>('all');
+  const [selectedRarity, setSelectedRarity] = useState<UnitRarity | 'all'>('all');
+  const [selectedPower, setSelectedPower] = useState<string>('all');
+  const [maxPoints, setMaxPoints] = useState<string>('');
+  const [sortBy, setSortBy] = useState<'name' | 'points_asc' | 'points_desc' | 'number'>('number');
+  const [showFilters, setShowFilters] = useState(false);
+  const [visibleCount, setVisibleCount] = useState(PAGE_SIZE);
+
+  // Dynamically load ANY of the 339 expansions when selected!
+  useEffect(() => {
+    if (selectedExpansion === 'all') {
+      setUnits(initialUnits);
+      setVisibleCount(PAGE_SIZE);
+      return;
+    }
+
+    let cancelled = false;
+    setLoadingExpansion(true);
+    fetch(`/api/units?expansion=${encodeURIComponent(selectedExpansion)}`)
+      .then((res) => (res.ok ? res.json() : null))
+      .then((data) => {
+        if (!cancelled && data && Array.isArray(data.units)) {
+          setUnits(data.units);
+          setVisibleCount(PAGE_SIZE);
+        }
+      })
+      .finally(() => {
+        if (!cancelled) setLoadingExpansion(false);
+      });
+
+    return () => {
+      cancelled = true;
+    };
+  }, [selectedExpansion, initialUnits]);
+
+  const filteredUnits = useMemo(() => {
+    const q = query.trim().toLowerCase();
+    const maxPts = maxPoints ? Number(maxPoints) : null;
+
+    const list = units.filter((u) => {
+      if (selectedUniverse !== 'all' && u.universe !== selectedUniverse) return false;
+      if (selectedFormat !== 'all' && !u.formats.includes(selectedFormat)) return false;
+      if (selectedRarity !== 'all' && u.rarity !== selectedRarity) return false;
+      if (maxPts !== null && !Number.isNaN(maxPts)) {
+        if (!u.point_values.some((p) => p <= maxPts)) return false;
+      }
+      if (selectedPower !== 'all') {
+        const hasPower = u.dial.some(
+          (c) =>
+            c.speed.power_id === selectedPower ||
+            c.attack.power_id === selectedPower ||
+            c.defense.power_id === selectedPower ||
+            c.damage.power_id === selectedPower
+        );
+        if (!hasPower) return false;
+      }
+      if (q) {
+        const haystack = [
+          u.name,
+          u.real_name ?? '',
+          u.unit_code,
+          u.collector_number,
+          u.expansion_name,
+          u.expansion_code,
+          ...u.keywords,
+          ...u.team_abilities,
+        ]
+          .join(' ')
+          .toLowerCase();
+        if (!haystack.includes(q)) return false;
+      }
+      return true;
+    });
+
+    if (sortBy === 'points_asc') {
+      return [...list].sort((a, b) => Math.min(...a.point_values) - Math.min(...b.point_values));
+    }
+    if (sortBy === 'points_desc') {
+      return [...list].sort((a, b) => Math.max(...b.point_values) - Math.max(...a.point_values));
+    }
+    if (sortBy === 'name') {
+      return [...list].sort((a, b) => a.name.localeCompare(b.name));
+    }
+    return list;
+  }, [
+    units,
+    query,
+    selectedUniverse,
+    selectedFormat,
+    selectedRarity,
+    selectedPower,
+    maxPoints,
+    sortBy,
+  ]);
+
+  const visibleUnits = useMemo(
+    () => filteredUnits.slice(0, visibleCount),
+    [filteredUnits, visibleCount]
+  );
+
+  const activeFiltersCount = [
+    selectedExpansion !== 'all',
+    selectedUniverse !== 'all',
+    selectedFormat !== 'all',
+    selectedRarity !== 'all',
+    selectedPower !== 'all',
+    Boolean(maxPoints),
+  ].filter(Boolean).length;
+
+  const resetFilters = () => {
+    setQuery('');
+    setSelectedExpansion('all');
+    setSelectedUniverse('all');
+    setSelectedFormat('all');
+    setSelectedRarity('all');
+    setSelectedPower('all');
+    setMaxPoints('');
+  };
+
+  const targetTeamId = activeTeamId ?? teams[0]?.id;
+
+  return (
+    <div className="space-y-5">
+      {/* Hero & Search Bar */}
+      <section className="rounded-2xl bg-gradient-to-br from-surface-900 via-surface-900 to-indigo-950/40 border border-surface-700/80 p-4 sm:p-6">
+        <div className="flex flex-col lg:flex-row lg:items-center justify-between gap-4">
+          <div className="space-y-1.5">
+            <div className="inline-flex items-center gap-2 text-[11px] font-bold uppercase tracking-wider text-sky-400">
+              <Sparkles className="w-3.5 h-3.5" />
+              Catálogo Completo · Fotos Reales de Miniaturas · Traducción al Español
+            </div>
+            <h1 className="text-2xl sm:text-3xl font-black tracking-tight text-white">
+              Todas las unidades de HeroClix ({expansions.length} expansiones)
+            </h1>
+            <p className="text-sm text-slate-400 max-w-2xl">
+              Elegí cualquier expansión histórica o reciente para ver la foto real de cada figura,
+              girar su dial clic a clic y leer sus poderes traducidos al español.
+            </p>
+          </div>
+
+          <div className="flex flex-wrap items-center gap-2 text-xs">
+            <span className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-xl bg-surface-950/80 border border-surface-700 text-slate-300">
+              <Database className="w-3.5 h-3.5 text-sky-400" />
+              <strong>{expansions.length}</strong> sets disponibles
+            </span>
+            <Link
+              href="/rules"
+              className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-xl bg-surface-950/80 hover:bg-surface-800 border border-surface-700 text-emerald-300 transition"
+            >
+              <RefreshCw className="w-3.5 h-3.5" />
+              {syncStatus.rulesVersion}
+            </Link>
+          </div>
+        </div>
+
+        {/* Search Input + Quick Expansion Picker (ALL 339 sets!) */}
+        <div className="mt-4 grid grid-cols-1 md:grid-cols-12 gap-2.5">
+          <div className="relative md:col-span-6">
+            <Search className="w-5 h-5 text-slate-400 absolute left-3.5 top-1/2 -translate-y-1/2" />
+            <input
+              type="text"
+              value={query}
+              onChange={(e) => setQuery(e.target.value)}
+              placeholder="Buscar figura (ej. Spider-Man, Batman, Iron Man, #052)..."
+              className="w-full pl-11 pr-10 py-3 rounded-xl bg-surface-950 border border-surface-700 text-sm text-white placeholder:text-slate-500 focus:outline-none focus:border-sky-400 transition"
+            />
+            {query && (
+              <button
+                type="button"
+                onClick={() => setQuery('')}
+                className="absolute right-3 top-1/2 -translate-y-1/2 text-slate-400 hover:text-white"
+              >
+                <X className="w-4 h-4" />
+              </button>
+            )}
+          </div>
+
+          <div className="md:col-span-4">
+            <select
+              value={selectedExpansion}
+              onChange={(e) => setSelectedExpansion(e.target.value)}
+              className="w-full py-3 px-3 rounded-xl bg-surface-950 border border-surface-700 text-sm text-white focus:outline-none focus:border-sky-400"
+              aria-label="Seleccionar expansión"
+            >
+              <option value="all">Destacadas recientes (5 sets · {initialUnits.length} figuras)</option>
+              {expansions.map((exp) => (
+                <option key={exp.id} value={exp.id}>
+                  [{exp.code}] {exp.name} ({exp.unit_count})
+                </option>
+              ))}
+            </select>
+          </div>
+
+          <button
+            type="button"
+            onClick={() => setShowFilters((v) => !v)}
+            className={`md:col-span-2 flex items-center justify-center gap-2 px-4 py-3 rounded-xl border text-sm font-bold transition ${
+              showFilters || activeFiltersCount > 0
+                ? 'bg-sky-500/15 border-sky-400/60 text-sky-300'
+                : 'bg-surface-800 border-surface-700 text-slate-200 hover:bg-surface-700'
+            }`}
+          >
+            <Filter className="w-4 h-4" />
+            Filtros
+            {activeFiltersCount > 0 && (
+              <span className="px-1.5 py-0.5 rounded-full bg-sky-500 text-slate-950 text-[11px] font-black">
+                {activeFiltersCount}
+              </span>
+            )}
+          </button>
+        </div>
+
+        {/* Expandable Advanced Filters */}
+        {showFilters && (
+          <div className="mt-4 pt-4 border-t border-surface-800 grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-5 gap-3">
+            <div>
+              <label className="block text-[11px] font-bold uppercase text-slate-400 mb-1">
+                Universo
+              </label>
+              <select
+                value={selectedUniverse}
+                onChange={(e) => setSelectedUniverse(e.target.value as Universe | 'all')}
+                className="w-full rounded-lg bg-surface-950 border border-surface-700 px-2.5 py-2 text-xs text-white"
+              >
+                <option value="all">Todos</option>
+                <option value="Marvel">Marvel</option>
+                <option value="DC">DC Comics</option>
+                <option value="Indy">Indy / Otros</option>
+              </select>
+            </div>
+
+            <div>
+              <label className="block text-[11px] font-bold uppercase text-slate-400 mb-1">
+                Formato
+              </label>
+              <select
+                value={selectedFormat}
+                onChange={(e) => setSelectedFormat(e.target.value as FormatLegality | 'all')}
+                className="w-full rounded-lg bg-surface-950 border border-surface-700 px-2.5 py-2 text-xs text-white"
+              >
+                <option value="all">Todos</option>
+                <option value="Modern">Modern Age</option>
+                <option value="Silver">Silver Age</option>
+                <option value="Golden">Golden Age</option>
+                <option value="Pulp">Pulp (C/U/R)</option>
+              </select>
+            </div>
+
+            <div>
+              <label className="block text-[11px] font-bold uppercase text-slate-400 mb-1">
+                Rareza
+              </label>
+              <select
+                value={selectedRarity}
+                onChange={(e) => setSelectedRarity(e.target.value as UnitRarity | 'all')}
+                className="w-full rounded-lg bg-surface-950 border border-surface-700 px-2.5 py-2 text-xs text-white"
+              >
+                <option value="all">Todas</option>
+                <option value="Common">Common</option>
+                <option value="Uncommon">Uncommon</option>
+                <option value="Rare">Rare</option>
+                <option value="Super Rare">Super Rare</option>
+                <option value="Chase">Chase</option>
+                <option value="Prime">Prime</option>
+                <option value="LE">LE</option>
+                <option value="Legacy">Legacy</option>
+              </select>
+            </div>
+
+            <div>
+              <label className="block text-[11px] font-bold uppercase text-slate-400 mb-1">
+                Poder en el Dial
+              </label>
+              <select
+                value={selectedPower}
+                onChange={(e) => setSelectedPower(e.target.value)}
+                className="w-full rounded-lg bg-surface-950 border border-surface-700 px-2.5 py-2 text-xs text-white"
+              >
+                <option value="all">Cualquier poder</option>
+                {PAC_POWERS.map((p) => (
+                  <option key={p.id} value={p.id}>
+                    {p.name_es}
+                  </option>
+                ))}
+              </select>
+            </div>
+
+            <div>
+              <label className="block text-[11px] font-bold uppercase text-slate-400 mb-1">
+                Puntos máximos
+              </label>
+              <input
+                type="number"
+                min={10}
+                max={1000}
+                step={5}
+                value={maxPoints}
+                onChange={(e) => setMaxPoints(e.target.value)}
+                placeholder="Ej. 100"
+                className="w-full rounded-lg bg-surface-950 border border-surface-700 px-2.5 py-2 text-xs text-white"
+              />
+            </div>
+          </div>
+        )}
+      </section>
+
+      {/* Results Header & Sort */}
+      <div className="flex flex-wrap items-center justify-between gap-2 text-xs text-slate-400">
+        <div className="flex items-center gap-2">
+          {loadingExpansion ? (
+            <span className="inline-flex items-center gap-1.5 text-sky-300 font-semibold">
+              <Loader2 className="w-3.5 h-3.5 animate-spin" /> Cargando figuras reales de la expansión...
+            </span>
+          ) : (
+            <span>
+              Mostrando <strong className="text-white">{visibleUnits.length}</strong> de{' '}
+              <strong className="text-white">{filteredUnits.length}</strong> unidades
+            </span>
+          )}
+          {(activeFiltersCount > 0 || query) && (
+            <button
+              type="button"
+              onClick={resetFilters}
+              className="text-sky-400 hover:text-sky-300 font-semibold underline"
+            >
+              Limpiar filtros
+            </button>
+          )}
+        </div>
+
+        <div className="flex items-center gap-2">
+          <span>Ordenar:</span>
+          <select
+            value={sortBy}
+            onChange={(e) =>
+              setSortBy(e.target.value as 'name' | 'points_asc' | 'points_desc' | 'number')
+            }
+            className="rounded-lg bg-surface-900 border border-surface-700 px-2.5 py-1 text-xs text-white"
+          >
+            <option value="number">Número de colección</option>
+            <option value="name">Nombre (A-Z)</option>
+            <option value="points_asc">Puntos (menor a mayor)</option>
+            <option value="points_desc">Puntos (mayor a menor)</option>
+          </select>
+        </div>
+      </div>
+
+      {/* Units Grid */}
+      {loadingExpansion ? (
+        <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 xl:grid-cols-4 gap-4">
+          {Array.from({ length: 8 }).map((_, i) => (
+            <div
+              key={i}
+              className="h-80 rounded-2xl bg-surface-900 border border-surface-800 animate-pulse"
+            />
+          ))}
+        </div>
+      ) : visibleUnits.length === 0 ? (
+        <div className="rounded-2xl bg-surface-900 border border-surface-800 p-10 text-center space-y-2">
+          <p className="text-lg font-bold text-white">No se encontraron unidades</p>
+          <p className="text-sm text-slate-400">
+            Probá limpiando algunos filtros o seleccionando otra expansión en el menú superior.
+          </p>
+          <button
+            type="button"
+            onClick={resetFilters}
+            className="mt-2 px-4 py-2 rounded-xl bg-sky-500 text-slate-950 text-xs font-bold"
+          >
+            Restablecer vista
+          </button>
+        </div>
+      ) : (
+        <>
+          <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 xl:grid-cols-4 gap-4">
+            {visibleUnits.map((unit) => {
+              const firstClick = unit.dial[0];
+              const photoSrc = customPhotos[unit.id] || unit.image_url;
+
+              return (
+                <article
+                  key={unit.id}
+                  className="group bg-surface-900 border border-surface-700/80 hover:border-sky-500/60 rounded-2xl overflow-hidden flex flex-col transition shadow-lg shadow-black/25"
+                >
+                  <Link
+                    href={`/units/${unit.id}`}
+                    className="relative flex items-center justify-center h-56 bg-[radial-gradient(circle_at_50%_45%,#1e293b_0%,#0e1420_65%,#090b10_100%)] p-3 overflow-hidden"
+                  >
+                    <div className="pointer-events-none absolute bottom-4 w-32 h-5 rounded-full bg-sky-400/15 blur-lg" />
+                    <img
+                      src={photoSrc}
+                      alt={unit.name}
+                      loading="lazy"
+                      referrerPolicy="no-referrer"
+                      onError={(e) => {
+                        const target = e.currentTarget;
+                        if (!target.dataset.fallback) {
+                          target.dataset.fallback = '1';
+                          target.src = `/api/figure-image/${unit.id}`;
+                        }
+                      }}
+                      className="relative z-10 max-h-48 w-auto object-contain drop-shadow-[0_12px_18px_rgba(0,0,0,0.8)] transition duration-300 group-hover:scale-110"
+                    />
+                    <span
+                      className={`absolute top-2.5 left-2.5 z-20 text-[10px] font-bold px-2 py-0.5 rounded-md ${
+                        RARITY_STYLES[unit.rarity]
+                      }`}
+                    >
+                      {unit.rarity}
+                    </span>
+                    <span className="absolute top-2.5 right-2.5 z-20 text-[11px] font-mono font-bold px-2 py-0.5 rounded-md bg-surface-950/90 border border-surface-700 text-sky-300">
+                      {unit.point_values.join(' / ')} pts
+                    </span>
+                  </Link>
+
+                  <div className="p-3.5 flex-1 flex flex-col gap-2.5">
+                    <div>
+                      <div className="flex items-center justify-between gap-2">
+                        <span className="text-[11px] font-mono font-bold text-slate-400">
+                          {unit.unit_code}
+                        </span>
+                        <span className="text-[10px] font-semibold text-slate-400 truncate max-w-[155px]">
+                          {unit.expansion_name}
+                        </span>
+                      </div>
+                      <Link
+                        href={`/units/${unit.id}`}
+                        className="block font-black text-base text-white group-hover:text-sky-300 transition truncate"
+                      >
+                        {unit.name}
+                      </Link>
+                      {unit.real_name && (
+                        <p className="text-xs text-slate-400 truncate">{unit.real_name}</p>
+                      )}
+                    </div>
+
+                    {/* Power Color Preview Dots */}
+                    {firstClick && (
+                      <div className="grid grid-cols-4 gap-1.5 text-center font-mono text-[11px] font-black">
+                        {(['speed', 'attack', 'defense', 'damage'] as const).map((slot) => {
+                          const cell = firstClick[slot];
+                          const st = POWER_COLOR_STYLES[cell.color];
+                          return (
+                            <div
+                              key={slot}
+                              className={`rounded-lg py-1 border ${st.bg} ${st.text} ${st.border}`}
+                              title={`${slot.toUpperCase()}`}
+                            >
+                              {cell.value ?? (cell.color === 'none' ? '·' : '●')}
+                            </div>
+                          );
+                        })}
+                      </div>
+                    )}
+
+                    {/* Footer Actions */}
+                    <div className="mt-auto pt-2 border-t border-surface-800 flex items-center gap-2">
+                      <Link
+                        href={`/units/${unit.id}`}
+                        className="flex-1 text-center py-2 rounded-xl bg-sky-500/15 hover:bg-sky-500/25 border border-sky-500/40 text-sky-300 text-xs font-bold transition"
+                      >
+                        Ver Dial y Traducción
+                      </Link>
+                      {targetTeamId && (
+                        <button
+                          type="button"
+                          onClick={() => addUnitToTeam(targetTeamId, unit, 0)}
+                          className="p-2 rounded-xl bg-emerald-600/20 hover:bg-emerald-600/35 border border-emerald-500/40 text-emerald-300 transition"
+                          title="Agregar al equipo activo"
+                        >
+                          <Plus className="w-4 h-4" />
+                        </button>
+                      )}
+                    </div>
+                  </div>
+                </article>
+              );
+            })}
+          </div>
+
+          {visibleCount < filteredUnits.length && (
+            <div className="text-center pt-2">
+              <button
+                type="button"
+                onClick={() => setVisibleCount((c) => c + PAGE_SIZE)}
+                className="px-6 py-2.5 rounded-xl bg-surface-900 hover:bg-surface-800 border border-surface-700 text-sky-300 font-bold text-sm transition"
+              >
+                Cargar más figuras ({filteredUnits.length - visibleCount} restantes)
+              </button>
+            </div>
+          )}
+        </>
+      )}
+    </div>
+  );
+}
