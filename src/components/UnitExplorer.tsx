@@ -148,19 +148,14 @@ export function UnitExplorer({ initialUnits, expansions, syncStatus }: UnitExplo
         if (!hasPower) return false;
       }
       if (q) {
-        const haystack = [
-          u.name,
-          u.real_name ?? '',
-          u.unit_code,
-          u.collector_number,
-          u.expansion_name,
-          u.expansion_code,
-          ...u.keywords,
-          ...u.team_abilities,
-        ]
-          .join(' ')
-          .toLowerCase();
-        if (!haystack.includes(q)) return false;
+        const nameLower = u.name.toLowerCase();
+        const codeLower = u.unit_code.toLowerCase();
+        const looksLikeCode = /\d/.test(q);
+        if (looksLikeCode) {
+          if (!nameLower.includes(q) && !codeLower.includes(q)) return false;
+        } else {
+          if (!nameLower.includes(q)) return false;
+        }
       }
       return true;
     });
@@ -173,6 +168,16 @@ export function UnitExplorer({ initialUnits, expansions, syncStatus }: UnitExplo
     }
     if (sortBy === 'name') {
       return [...list].sort((a, b) => a.name.localeCompare(b.name));
+    }
+    if (q) {
+      return [...list].sort((a, b) => {
+        const an = a.name.toLowerCase();
+        const bn = b.name.toLowerCase();
+        const aRank = an === q ? 0 : an.startsWith(q) ? 1 : 2;
+        const bRank = bn === q ? 0 : bn.startsWith(q) ? 1 : 2;
+        if (aRank !== bRank) return aRank - bRank;
+        return a.name.localeCompare(b.name);
+      });
     }
     return list;
   }, [

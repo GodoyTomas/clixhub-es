@@ -99,12 +99,9 @@ export function TeamBuilder({ units }: TeamBuilderProps) {
         if (!q) return false;
       }
       if (!q) return true;
-      return (
-        u.name.toLowerCase().includes(q) ||
-        u.unit_code.toLowerCase().includes(q) ||
-        u.keywords.some((k) => k.toLowerCase().includes(q)) ||
-        u.expansion_name.toLowerCase().includes(q)
-      );
+      const nameLower = u.name.toLowerCase();
+      const codeLower = u.unit_code.toLowerCase();
+      return /\d/.test(q) ? nameLower.includes(q) || codeLower.includes(q) : nameLower.includes(q);
     });
   }, [units, pickerRemoteUnits, pickerQuery, activeTeam]);
 

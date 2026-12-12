@@ -207,24 +207,31 @@ export async function searchUnits(filters: UnitSearchFilters = {}): Promise<Unit
     }
 
     if (q) {
-      const haystack = [
-        u.name,
-        u.real_name ?? '',
-        u.unit_code,
-        u.expansion_name,
-        u.expansion_code,
-        ...u.keywords,
-        ...u.team_abilities,
-        ...u.traits.map((t) => `${t.name_en} ${t.name_es ?? ''} ${t.description_en} ${t.description_es ?? ''}`),
-        ...u.special_powers.map((s) => `${s.name_en} ${s.name_es ?? ''} ${s.description_en} ${s.description_es ?? ''}`),
-      ]
-        .join(' ')
-        .toLowerCase();
-      if (!haystack.includes(q)) return false;
+      const nameLower = u.name.toLowerCase();
+      const codeLower = u.unit_code.toLowerCase();
+      const looksLikeCode = /\d/.test(q);
+      if (looksLikeCode) {
+        if (!nameLower.includes(q) && !codeLower.includes(q)) return false;
+      } else {
+        if (!nameLower.includes(q)) return false;
+      }
     }
 
     return true;
   });
+
+  if (q && (!filters.sort || filters.sort === 'name')) {
+    // Prioritize exact name matches first, then startsWith, then contains
+    result = result.sort((a, b) => {
+      const an = a.name.toLowerCase();
+      const bn = b.name.toLowerCase();
+      const aExact = an === q ? 0 : an.startsWith(q) ? 1 : 2;
+      const bExact = bn === q ? 0 : bn.startsWith(q) ? 1 : 2;
+      if (aExact !== bExact) return aExact - bExact;
+      return a.name.localeCompare(b.name);
+    });
+    return result;
+  }
 
   switch (filters.sort) {
     case 'points_asc':
