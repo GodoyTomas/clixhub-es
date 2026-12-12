@@ -12,7 +12,7 @@ import {
   Sparkles,
   X,
 } from 'lucide-react';
-import { PAC_POWERS, POWER_COLOR_STYLES } from '@/data/pac-powers';
+import { PAC_BY_ID, PAC_POWERS, POWER_COLOR_STYLES } from '@/data/pac-powers';
 import { useApp } from '@/context/AppContext';
 import {
   Expansion,
@@ -43,7 +43,7 @@ const RARITY_STYLES: Record<UnitRarity, string> = {
 const PAGE_SIZE = 36;
 
 export function UnitExplorer({ initialUnits, expansions, syncStatus }: UnitExplorerProps) {
-  const { teams, activeTeamId, addUnitToTeam, customPhotos } = useApp();
+  const { teams, activeTeamId, addUnitToTeam, customPhotos, langMode } = useApp();
 
   const [units, setUnits] = useState<Unit[]>(initialUnits);
   const [loadingExpansion, setLoadingExpansion] = useState(false);
@@ -98,13 +98,16 @@ export function UnitExplorer({ initialUnits, expansions, syncStatus }: UnitExplo
         if (!u.point_values.some((p) => p <= maxPts)) return false;
       }
       if (selectedPower !== 'all') {
-        const hasPower = u.dial.some(
-          (c) =>
-            c.speed.power_id === selectedPower ||
-            c.attack.power_id === selectedPower ||
-            c.defense.power_id === selectedPower ||
-            c.damage.power_id === selectedPower
-        );
+        const hasInSummary = u.powers_summary?.includes(selectedPower) ?? false;
+        const hasPower =
+          hasInSummary ||
+          u.dial.some(
+            (c) =>
+              c.speed.power_id === selectedPower ||
+              c.attack.power_id === selectedPower ||
+              c.defense.power_id === selectedPower ||
+              c.damage.power_id === selectedPower
+          );
         if (!hasPower) return false;
       }
       if (q) {
@@ -486,22 +489,80 @@ export function UnitExplorer({ initialUnits, expansions, syncStatus }: UnitExplo
                       )}
                     </div>
 
-                    {/* Power Color Preview Dots */}
-                    {firstClick && (
-                      <div className="grid grid-cols-4 gap-1.5 text-center font-mono text-[11px] font-black">
-                        {(['speed', 'attack', 'defense', 'damage'] as const).map((slot) => {
+                    {/* Click-1 Combat Values (if loaded) OR Readable PAC Power Badges */}
+                    {firstClick && firstClick.speed.value !== null ? (
+                      <div className="grid grid-cols-4 gap-1.5 text-center font-mono">
+                        {(
+                          [
+                            ['speed', 'VEL'],
+                            ['attack', 'ATQ'],
+                            ['defense', 'DEF'],
+                            ['damage', 'DAÑ'],
+                          ] as const
+                        ).map(([slot, shortLabel]) => {
                           const cell = firstClick[slot];
                           const st = POWER_COLOR_STYLES[cell.color];
                           return (
                             <div
                               key={slot}
-                              className={`rounded-lg py-1 border ${st.bg} ${st.text} ${st.border}`}
-                              title={`${slot.toUpperCase()}`}
+                              className={`rounded-lg py-1 px-1 border ${st.bg} ${st.text} ${st.border}`}
                             >
-                              {cell.value ?? (cell.color === 'none' ? '·' : '●')}
+                              <span className="block text-[8px] font-sans font-bold opacity-80 leading-none">
+                                {shortLabel}
+                              </span>
+                              <span className="text-xs font-black leading-tight">
+                                {cell.value ?? '-'}
+                              </span>
                             </div>
                           );
                         })}
+                      </div>
+                    ) : (
+                      <div className="space-y-1.5">
+                        <div className="flex flex-wrap items-center gap-1">
+                          {(unit.powers_summary ?? []).slice(0, 3).map((pid) => {
+                            const pac = PAC_BY_ID[pid];
+                            if (!pac) return null;
+                            const st = POWER_COLOR_STYLES[pac.color];
+                            const label =
+                              langMode === 'en'
+                                ? pac.name_en
+                                : pac.name_es.split(' (')[0];
+                            return (
+                              <span
+                                key={pid}
+                                className="inline-flex items-center gap-1 text-[10px] font-semibold px-2 py-0.5 rounded-md bg-surface-950 border border-surface-700/90 text-slate-200"
+                                title={`${pac.name_es} — ${pac.summary_es}`}
+                              >
+                                <span
+                                  className={`w-2 h-2 rounded-sm shrink-0 ${st.bg} border ${st.border}`}
+                                />
+                                <span className="truncate max-w-[92px]">{label}</span>
+                              </span>
+                            );
+                          })}
+                          {(unit.powers_summary?.length ?? 0) > 3 && (
+                            <span className="text-[10px] font-semibold text-slate-400 px-1">
+                              +{(unit.powers_summary?.length ?? 0) - 3}
+                            </span>
+                          )}
+                          {(unit.powers_summary?.length ?? 0) === 0 && (
+                            <span className="text-[11px] text-slate-500">
+                              {unit.dial_length
+                                ? `${unit.dial_length} clics · Ver ficha completa`
+                                : 'Tocá para ver dial completo'}
+                            </span>
+                          )}
+                        </div>
+                        {unit.dial_length && (unit.powers_summary?.length ?? 0) > 0 && (
+                          <p className="text-[10px] text-slate-400 font-mono">
+                            {unit.dial_length} clics
+                            {unit.combat_symbols.speed === 'wing' ? ' · Vuelo' : ''}
+                            {unit.combat_symbols.attack === 'sharpshooter'
+                              ? ' · Francotirador'
+                              : ''}
+                          </p>
+                        )}
                       </div>
                     )}
 

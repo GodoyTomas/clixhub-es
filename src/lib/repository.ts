@@ -175,13 +175,16 @@ export async function searchUnits(filters: UnitSearchFilters = {}): Promise<Unit
     }
 
     if (filters.power && filters.power !== 'all') {
-      const hasPower = u.dial.some(
-        (c) =>
-          c.speed.power_id === filters.power ||
-          c.attack.power_id === filters.power ||
-          c.defense.power_id === filters.power ||
-          c.damage.power_id === filters.power
-      );
+      const hasInSummary = u.powers_summary?.includes(filters.power) ?? false;
+      const hasPower =
+        hasInSummary ||
+        u.dial.some(
+          (c) =>
+            c.speed.power_id === filters.power ||
+            c.attack.power_id === filters.power ||
+            c.defense.power_id === filters.power ||
+            c.damage.power_id === filters.power
+        );
       if (!hasPower) return false;
     }
 

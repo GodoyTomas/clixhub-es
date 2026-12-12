@@ -128,6 +128,8 @@ export interface Unit {
   traits: UnitTrait[];
   special_powers: UnitSpecialPower[];
   dial: DialClick[];
+  dial_length?: number;
+  powers_summary?: string[];
   formats: FormatLegality[];
   image_url: string;
   sculpt_photo_note?: string;

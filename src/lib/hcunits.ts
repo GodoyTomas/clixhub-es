@@ -257,45 +257,9 @@ function normalizeListItem(item: HcUnitsListItem, setName: string): Unit {
   const pointValues = pvs.map((p) => Number(p.point_value) || 0).filter((n) => n > 0);
   const startingLines = pvs.map((p) => Number(p.click_number) || 1);
   const firstPv = pvs[0];
-  const allPowers = Array.from(new Set(pvs.flatMap((p) => p.powers ?? [])));
-
-  // Build a lightweight synthetic click-1 preview for power filtering on list items
-  const speedPowerId = allPowers.find((id) => PAC_BY_ID[id]?.slot === 'speed');
-  const attackPowerId = allPowers.find((id) => PAC_BY_ID[id]?.slot === 'attack');
-  const defensePowerId = allPowers.find((id) => PAC_BY_ID[id]?.slot === 'defense');
-  const damagePowerId = allPowers.find((id) => PAC_BY_ID[id]?.slot === 'damage');
-
-  const previewDial: DialClick[] = allPowers.length > 0
-    ? [
-        {
-          click: 1,
-          starting_line: 'green',
-          speed: speedPowerId
-            ? { value: null, color: PAC_BY_ID[speedPowerId].color, power_id: speedPowerId }
-            : { value: null, color: 'none' },
-          attack: attackPowerId
-            ? { value: null, color: PAC_BY_ID[attackPowerId].color, power_id: attackPowerId }
-            : { value: null, color: 'none' },
-          defense: defensePowerId
-            ? { value: null, color: PAC_BY_ID[defensePowerId].color, power_id: defensePowerId }
-            : { value: null, color: 'none' },
-          damage: damagePowerId
-            ? { value: null, color: PAC_BY_ID[damagePowerId].color, power_id: damagePowerId }
-            : { value: null, color: 'none' },
-        },
-        // Include extra hidden power tokens so power filter matches any power on the dial
-        ...allPowers.slice(0, 12).map((pid, idx): DialClick => {
-          const pac = PAC_BY_ID[pid];
-          return {
-            click: idx + 2,
-            speed: pac?.slot === 'speed' ? { value: null, color: pac.color, power_id: pac.id } : { value: null, color: 'none' },
-            attack: pac?.slot === 'attack' ? { value: null, color: pac.color, power_id: pac.id } : { value: null, color: 'none' },
-            defense: pac?.slot === 'defense' ? { value: null, color: pac.color, power_id: pac.id } : { value: null, color: 'none' },
-            damage: pac?.slot === 'damage' ? { value: null, color: pac.color, power_id: pac.id } : { value: null, color: 'none' },
-          };
-        }),
-      ]
-    : [];
+  const allPowers = Array.from(new Set(pvs.flatMap((p) => p.powers ?? []))).filter((id) =>
+    Boolean(PAC_BY_ID[id])
+  );
 
   return {
     id: item.id,
@@ -318,7 +282,9 @@ function normalizeListItem(item: HcUnitsListItem, setName: string): Unit {
     team_abilities: (item.team_abilities ?? []).map((t) => t.replace(/_/g, '-')),
     traits: [],
     special_powers: [],
-    dial: previewDial,
+    dial: [],
+    dial_length: firstPv?.num_clicks ?? undefined,
+    powers_summary: allPowers,
     formats: inferFormats(item.release_date, rarity),
     image_url: buildImgUrl(item),
     source_url: `https://hcunits.net/units/${item.id}/`,
