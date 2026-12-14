@@ -1,20 +1,28 @@
 'use client';
 
-import React, { useEffect, useMemo, useState } from 'react';
+import React, { useEffect, useMemo, useRef, useState } from 'react';
 import { useRouter } from 'next/navigation';
 import Link from 'next/link';
 import {
+  AlertTriangle,
+  Briefcase,
   CheckCircle2,
   Copy,
+  DownloadCloud,
+  Loader2,
   Play,
   Plus,
   Search,
+  Share2,
   Sparkles,
   Trash2,
   Users,
-  AlertTriangle,
+  Wand2,
+  WifiOff,
+  X,
 } from 'lucide-react';
 import { useApp } from '@/context/AppContext';
+import { decodeSharedTeam, encodeSharedTeam } from '@/lib/team-share';
 import { FormatLegality, Unit } from '@/types/heroclix';
 
 interface TeamBuilderProps {
@@ -24,10 +32,12 @@ interface TeamBuilderProps {
 export function TeamBuilder({ units }: TeamBuilderProps) {
   const router = useRouter();
   const {
+    hydrated,
     teams,
     activeTeamId,
     setActiveTeamId,
     createTeam,
+    importTeam,
     deleteTeam,
     addUnitToTeam,
     removeMemberFromTeam,
@@ -35,13 +45,38 @@ export function TeamBuilder({ units }: TeamBuilderProps) {
     startMatchFromTeam,
     showToast,
     customPhotos,
+    ownedUnitIds,
+    cacheTeamUnitsOffline,
+    isTeamCachedOffline,
   } = useApp();
 
   const [newTeamName, setNewTeamName] = useState('');
   const [newPointLimit, setNewPointLimit] = useState(300);
   const [newFormat, setNewFormat] = useState<FormatLegality>('Modern');
   const [pickerQuery, setPickerQuery] = useState('');
+  const [pickerOnlyOwned, setPickerOnlyOwned] = useState(false);
   const [pickerRemoteUnits, setPickerRemoteUnits] = useState<Unit[] | null>(null);
+  const [suggestMode, setSuggestMode] = useState(false);
+  const [suggestLoading, setSuggestLoading] = useState(false);
+  const [suggestedUnits, setSuggestedUnits] = useState<Unit[] | null>(null);
+  const [cachingOffline, setCachingOffline] = useState(false);
+  const importedRef = useRef(false);
+
+  // Auto-import shared team when opening /teams?import=<code>
+  useEffect(() => {
+    if (!hydrated || importedRef.current) return;
+    const params = new URLSearchParams(window.location.search);
+    const code = params.get('import');
+    if (!code) return;
+    importedRef.current = true;
+    const decoded = decodeSharedTeam(code);
+    if (decoded) {
+      importTeam(decoded);
+    } else {
+      showToast('El enlace del equipo compartido no es válido');
+    }
+    router.replace('/teams');
+  }, [hydrated, importTeam, router, showToast]);
 
   useEffect(() => {
     const trimmed = pickerQuery.trim();
@@ -81,6 +116,8 @@ export function TeamBuilder({ units }: TeamBuilderProps) {
     return activeTeam.members.reduce((acc, m) => acc + m.selectedPoints, 0);
   }, [activeTeam]);
 
+  const remainingPoints = activeTeam ? Math.max(0, activeTeam.pointLimit - totalPoints) : 0;
+
   // Calculate Theme Team (shared keywords across all members)
   const sharedKeywords = useMemo(() => {
     if (!activeTeam || activeTeam.members.length < 2) return [];
@@ -90,20 +127,104 @@ export function TeamBuilder({ units }: TeamBuilderProps) {
     );
   }, [activeTeam]);
 
+  // Primary theme keyword candidate (if 1 member, use its first keyword; if 2+, use shared keyword)
+  const themeKeywordTarget = useMemo(() => {
+    if (sharedKeywords.length > 0) return sharedKeywords[0];
+    if (activeTeam && activeTeam.members.length === 1) {
+      return activeTeam.members[0].keywords[0] ?? null;
+    }
+    return null;
+  }, [sharedKeywords, activeTeam]);
+
+  // Format legality check for members
+  const illegalMembers = useMemo(() => {
+    if (!activeTeam) return [];
+    const unitLookup = new Map(units.map((u) => [u.id, u]));
+    return activeTeam.members.filter((m) => {
+      const fmts = m.formats ?? unitLookup.get(m.unitId)?.formats;
+      if (!fmts || fmts.length === 0) return false;
+      return !fmts.includes(activeTeam.format);
+    });
+  }, [activeTeam, units]);
+
+  // TTPC uses (Theme Team Probability Control: 1 per 100 build pts when Theme Team active)
+  const ttpcUses =
+    activeTeam && sharedKeywords.length > 0
+      ? Math.max(1, Math.floor(activeTeam.pointLimit / 100))
+      : 0;
+
+  const handleSuggestRemaining = async () => {
+    if (!activeTeam || remainingPoints <= 0) return;
+    if (suggestMode) {
+      setSuggestMode(false);
+      setSuggestedUnits(null);
+      return;
+    }
+
+    setSuggestMode(true);
+    setSuggestLoading(true);
+    try {
+      const params = new URLSearchParams();
+      params.set('maxPoints', String(remainingPoints));
+      params.set('format', activeTeam.format);
+      if (themeKeywordTarget) {
+        params.set('keyword', themeKeywordTarget);
+        params.set('scope', 'all');
+      }
+      const res = await fetch(`/api/units?${params.toString()}`);
+      if (res.ok) {
+        const data = await res.json();
+        if (Array.isArray(data.units)) {
+          setSuggestedUnits(data.units);
+        }
+      }
+    } catch {
+      setSuggestedUnits(null);
+    } finally {
+      setSuggestLoading(false);
+    }
+  };
+
+  // Reset suggestion mode when switching teams
+  useEffect(() => {
+    setSuggestMode(false);
+    setSuggestedUnits(null);
+  }, [activeTeam?.id]);
+
   const pickerUnits = useMemo(() => {
-    const source = pickerRemoteUnits ?? units;
+    const source = suggestMode && suggestedUnits ? suggestedUnits : pickerRemoteUnits ?? units;
     const q = pickerQuery.trim().toLowerCase();
     return source.filter((u) => {
+      if (pickerOnlyOwned && !ownedUnitIds.includes(u.id)) return false;
+      if (suggestMode && remainingPoints > 0) {
+        if (!u.point_values.some((p) => p <= remainingPoints)) return false;
+        if (themeKeywordTarget && !u.keywords.some((k) => k.toLowerCase() === themeKeywordTarget.toLowerCase())) {
+          return false;
+        }
+      }
       if (activeTeam && !u.formats.includes(activeTeam.format)) {
-        // Still allow viewing if searching specifically, otherwise prioritize legal units
         if (!q) return false;
       }
       if (!q) return true;
       const nameLower = u.name.toLowerCase();
       const codeLower = u.unit_code.toLowerCase();
-      return /\d/.test(q) ? nameLower.includes(q) || codeLower.includes(q) : nameLower.includes(q);
+      const kwMatch = u.keywords.some((k) => k.toLowerCase().includes(q));
+      return /\d/.test(q)
+        ? nameLower.includes(q) || codeLower.includes(q)
+        : nameLower.includes(q) || kwMatch;
     });
-  }, [units, pickerRemoteUnits, pickerQuery, activeTeam]);
+  }, [
+    units,
+    pickerRemoteUnits,
+    suggestedUnits,
+    suggestMode,
+    remainingPoints,
+    themeKeywordTarget,
+    pickerQuery,
+    pickerOnlyOwned,
+    ownedUnitIds,
+    activeTeam,
+  ]);
 
   const handleCreate = (e: React.FormEvent) => {
     e.preventDefault();
@@ -114,9 +235,9 @@ export function TeamBuilder({ units }: TeamBuilderProps) {
   const handleCopyTeam = () => {
     if (!activeTeam) return;
     const lines = [
-      `Equipo: ${activeTeam.name} (${totalPoints}/${activeTeam.pointLimit} pts · ${activeTeam.format})`,
+      `🛡️ Equipo: ${activeTeam.name} (${totalPoints}/${activeTeam.pointLimit} pts · ${activeTeam.format})`,
       sharedKeywords.length > 0
-        ? `Theme Team: ${sharedKeywords.join(', ')} (+${activeTeam.members.length} iniciativa)`
+        ? `✨ Theme Team: ${sharedKeywords.join(', ')} (+${activeTeam.members.length} iniciativa · ${ttpcUses} TTPC)`
         : 'Sin Theme Team',
       '---',
       ...activeTeam.members.map(
@@ -124,8 +245,27 @@ export function TeamBuilder({ units }: TeamBuilderProps) {
       ),
     ];
     navigator.clipboard?.writeText(lines.join('\n')).then(() => {
-      showToast('Lista de equipo copiada al portapapeles');
+      showToast('Lista de equipo copiada para WhatsApp / texto');
     });
+  };
+
+  const handleShareLink = () => {
+    if (!activeTeam || activeTeam.members.length === 0) return;
+    const code = encodeSharedTeam(activeTeam);
+    const url = `${window.location.origin}/teams?import=${code}`;
+    navigator.clipboard?.writeText(url).then(() => {
+      showToast('Link para compartir equipo copiado al portapapeles');
+    });
+  };
+
+  const handleCacheOffline = async () => {
+    if (!activeTeam || activeTeam.members.length === 0) return;
+    setCachingOffline(true);
+    try {
+      await cacheTeamUnitsOffline(activeTeam);
+    } finally {
+      setCachingOffline(false);
+    }
   };
 
   const handleStartMatch = () => {
@@ -136,6 +276,7 @@ export function TeamBuilder({ units }: TeamBuilderProps) {
 
   const overLimit = activeTeam ? totalPoints > activeTeam.pointLimit : false;
   const pct = activeTeam ? Math.min(100, (totalPoints / Math.max(1, activeTeam.pointLimit)) * 100) : 0;
+  const teamOfflineReady = activeTeam ? isTeamCachedOffline(activeTeam) : false;
 
   return (
     <div className="space-y-6">
@@ -148,8 +289,8 @@ export function TeamBuilder({ units }: TeamBuilderProps) {
               Armador de Equipos (Team Builder)
             </h1>
             <p className="text-xs sm:text-sm text-slate-400">
-              Armá fuerzas por puntos y formato, detectá Theme Teams automáticamente y pasá directo a
-              jugar.
+              Armá fuerzas por puntos y formato, detectá Theme Teams + TTPC, compartí por link y
+              guardá tus diales offline para torneos.
             </p>
           </div>
         </div>
@@ -260,12 +401,21 @@ export function TeamBuilder({ units }: TeamBuilderProps) {
                 </div>
               </div>
 
-              <div className="flex items-center gap-2">
+              <div className="flex items-center gap-1.5">
+                <button
+                  type="button"
+                  onClick={handleShareLink}
+                  disabled={activeTeam.members.length === 0}
+                  className="p-2 rounded-xl bg-indigo-600/20 hover:bg-indigo-600/35 disabled:opacity-40 border border-indigo-500/40 text-indigo-300"
+                  title="Copiar link para compartir equipo"
+                >
+                  <Share2 className="w-4 h-4" />
+                </button>
                 <button
                   type="button"
                   onClick={handleCopyTeam}
                   className="p-2 rounded-xl bg-surface-800 hover:bg-surface-700 border border-surface-700 text-slate-200"
-                  title="Copiar lista de equipo"
+                  title="Copiar lista de texto para WhatsApp"
                 >
                   <Copy className="w-4 h-4" />
                 </button>
@@ -280,16 +430,21 @@ export function TeamBuilder({ units }: TeamBuilderProps) {
               </div>
             </div>
 
-            {/* Points Bar + Theme Team Status */}
+            {/* Points Bar + Theme Team + TTPC + Legality Warnings */}
             <div className="p-3.5 rounded-xl bg-surface-950 border border-surface-800 space-y-2.5">
               <div className="flex items-center justify-between text-sm font-bold">
                 <span className={overLimit ? 'text-rose-400 flex items-center gap-1.5' : 'text-white'}>
                   {overLimit && <AlertTriangle className="w-4 h-4" />}
                   Total: {totalPoints} / {activeTeam.pointLimit} pts
+                  {!overLimit && remainingPoints > 0 && (
+                    <span className="text-xs font-normal text-slate-400 ml-1.5">
+                      (sobran {remainingPoints})
+                    </span>
+                  )}
                 </span>
                 <span className="text-xs font-mono text-slate-400">
-                  {activeTeam.members.length} figuras · {Math.max(1, Math.floor(activeTeam.pointLimit / 100))}{' '}
-                  acciones/turno
+                  {activeTeam.members.length} figuras ·{' '}
+                  {Math.max(1, Math.floor(activeTeam.pointLimit / 100))} acc/turno
                 </span>
               </div>
               <div className="h-2.5 rounded-full bg-surface-800 overflow-hidden">
@@ -305,7 +460,7 @@ export function TeamBuilder({ units }: TeamBuilderProps) {
                 {sharedKeywords.length > 0 ? (
                   <div className="flex flex-wrap items-center gap-1.5 text-xs text-emerald-300">
                     <CheckCircle2 className="w-4 h-4 shrink-0" />
-                    <span className="font-bold">Theme Team activo:</span>
+                    <span className="font-bold">Theme Team:</span>
                     {sharedKeywords.map((kw) => (
                       <span
                         key={kw}
@@ -314,6 +469,9 @@ export function TeamBuilder({ units }: TeamBuilderProps) {
                         {kw} (+{activeTeam.members.length} init)
                       </span>
                     ))}
+                    <span className="px-2 py-0.5 rounded-md bg-sky-500/15 border border-sky-500/40 text-sky-300 font-bold">
+                      {ttpcUses} TTPC
+                    </span>
                   </div>
                 ) : (
                   <span className="text-xs text-slate-400 flex items-center gap-1.5">
@@ -324,6 +482,17 @@ export function TeamBuilder({ units }: TeamBuilderProps) {
                   </span>
                 )}
               </div>
+
+              {illegalMembers.length > 0 && (
+                <div className="p-2.5 rounded-lg bg-amber-500/10 border border-amber-500/40 text-xs text-amber-200 flex items-start gap-2">
+                  <AlertTriangle className="w-4 h-4 shrink-0 mt-0.5 text-amber-400" />
+                  <span>
+                    <strong>Aviso de formato ({activeTeam.format}):</strong>{' '}
+                    {illegalMembers.map((m) => m.name).join(', ')} podría(n) no ser legal(es) en
+                    este formato.
+                  </span>
+                </div>
+              )}
             </div>
 
             {/* Roster List */}
@@ -352,7 +521,8 @@ export function TeamBuilder({ units }: TeamBuilderProps) {
                         {m.name}
                       </Link>
                       <p className="text-[11px] text-slate-400 truncate">
-                        {m.unitCode} · Clic inicial {m.startingClick} · {m.keywords.slice(0, 3).join(', ')}
+                        {m.unitCode} · Clic inicial {m.startingClick} ·{' '}
+                        {m.keywords.slice(0, 3).join(', ')}
                       </p>
                     </div>
                     <span className="font-mono font-black text-sm text-sky-300 shrink-0">
@@ -371,60 +541,134 @@ export function TeamBuilder({ units }: TeamBuilderProps) {
               </div>
             )}
 
-            {/* Launch Match Button */}
-            <button
-              type="button"
-              disabled={activeTeam.members.length === 0}
-              onClick={handleStartMatch}
-              className="w-full py-3 rounded-xl bg-emerald-500 hover:bg-emerald-400 disabled:opacity-40 text-slate-950 font-black text-sm flex items-center justify-center gap-2 transition shadow-lg shadow-emerald-500/20"
-            >
-              <Play className="w-4 h-4 fill-current" />
-              Cargar este equipo en el Asistente de Partida
-            </button>
+            {/* Launch Match + Offline Tournament Cache Buttons */}
+            <div className="grid grid-cols-1 sm:grid-cols-12 gap-2.5">
+              <button
+                type="button"
+                disabled={activeTeam.members.length === 0}
+                onClick={handleStartMatch}
+                className="sm:col-span-8 py-3 rounded-xl bg-emerald-500 hover:bg-emerald-400 disabled:opacity-40 text-slate-950 font-black text-sm flex items-center justify-center gap-2 transition shadow-lg shadow-emerald-500/20"
+              >
+                <Play className="w-4 h-4 fill-current" />
+                Jugar con este Equipo
+              </button>
+              <button
+                type="button"
+                disabled={activeTeam.members.length === 0 || cachingOffline}
+                onClick={handleCacheOffline}
+                className={`sm:col-span-4 py-3 px-3 rounded-xl border text-xs font-bold flex items-center justify-center gap-1.5 transition disabled:opacity-40 ${
+                  teamOfflineReady
+                    ? 'bg-emerald-500/15 border-emerald-500/50 text-emerald-300'
+                    : 'bg-surface-800 hover:bg-surface-700 border-surface-700 text-slate-200'
+                }`}
+                title="Descarga y guarda todos los diales de este equipo en tu dispositivo para usar sin señal"
+              >
+                {cachingOffline ? (
+                  <Loader2 className="w-4 h-4 animate-spin" />
+                ) : teamOfflineReady ? (
+                  <WifiOff className="w-4 h-4" />
+                ) : (
+                  <DownloadCloud className="w-4 h-4" />
+                )}
+                {teamOfflineReady ? 'Listo Offline ✓' : 'Guardar Offline'}
+              </button>
+            </div>
           </section>
 
-          {/* Right Panel: Quick Unit Picker */}
+          {/* Right Panel: Quick Unit Picker + Remaining Points Assistant */}
           <section className="lg:col-span-5 bg-surface-900 border border-surface-700/80 rounded-2xl p-4 space-y-3">
-            <h2 className="font-black text-sm uppercase tracking-wider text-sky-400">
-              Agregar Figuras ({activeTeam.format})
-            </h2>
+            <div className="flex flex-wrap items-center justify-between gap-2">
+              <h2 className="font-black text-sm uppercase tracking-wider text-sky-400">
+                Agregar Figuras ({activeTeam.format})
+              </h2>
+              <button
+                type="button"
+                onClick={() => setPickerOnlyOwned((v) => !v)}
+                className={`inline-flex items-center gap-1 px-2.5 py-1 rounded-lg border text-[11px] font-bold transition ${
+                  pickerOnlyOwned
+                    ? 'bg-emerald-500/20 border-emerald-400 text-emerald-200'
+                    : 'bg-surface-950 border-surface-700 text-slate-400 hover:text-white'
+                }`}
+              >
+                <Briefcase className="w-3 h-3" />
+                Mi Maletín ({ownedUnitIds.length})
+              </button>
+            </div>
+
+            {/* Remaining Points Theme Assistant */}
+            {remainingPoints > 0 && (
+              <button
+                type="button"
+                onClick={handleSuggestRemaining}
+                className={`w-full py-2 px-3 rounded-xl border text-xs font-bold flex items-center justify-between gap-2 transition ${
+                  suggestMode
+                    ? 'bg-amber-500/20 border-amber-400 text-amber-200'
+                    : 'bg-indigo-500/15 hover:bg-indigo-500/25 border-indigo-500/40 text-indigo-200'
+                }`}
+              >
+                <span className="flex items-center gap-1.5">
+                  {suggestLoading ? (
+                    <Loader2 className="w-3.5 h-3.5 animate-spin" />
+                  ) : (
+                    <Wand2 className="w-3.5 h-3.5" />
+                  )}
+                  {suggestMode
+                    ? `Mostrando sugerencias ≤ ${remainingPoints} pts${
+                        themeKeywordTarget ? ` (${themeKeywordTarget})` : ''
+                      }`
+                    : `Sugerir figuras (${
+                        themeKeywordTarget ? `${themeKeywordTarget} · ` : ''
+                      }≤ ${remainingPoints} pts)`}
+                </span>
+                {suggestMode && <X className="w-3.5 h-3.5" />}
+              </button>
+            )}
+
             <div className="relative">
               <Search className="w-4 h-4 text-slate-400 absolute left-3 top-1/2 -translate-y-1/2" />
               <input
                 type="text"
                 value={pickerQuery}
                 onChange={(e) => setPickerQuery(e.target.value)}
-                placeholder="Filtrar por nombre o keyword..."
+                placeholder="Buscar figura por nombre, código o keyword..."
                 className="w-full pl-9 pr-3 py-2 rounded-xl bg-surface-950 border border-surface-700 text-xs text-white focus:outline-none focus:border-sky-400"
               />
             </div>
 
-            <div className="space-y-2 max-h-[540px] overflow-y-auto pr-1">
-              {pickerUnits.map((u) => (
-                <div
-                  key={u.id}
-                  className="p-2.5 rounded-xl bg-surface-950 border border-surface-800 flex items-center justify-between gap-2"
-                >
-                  <div className="min-w-0">
-                    <p className="font-bold text-sm text-white truncate">{u.name}</p>
-                    <p className="text-[11px] text-slate-400 truncate">
-                      {u.unit_code} · {u.keywords.slice(0, 2).join(', ')}
-                    </p>
+            <div className="space-y-2 max-h-[520px] overflow-y-auto pr-1">
+              {pickerUnits.length === 0 ? (
+                <p className="text-xs text-slate-400 text-center py-6">
+                  {pickerOnlyOwned
+                    ? 'No hay figuras de Mi Maletín que coincidan. Marcá tus miniaturas desde el buscador.'
+                    : 'Sin resultados para este filtro.'}
+                </p>
+              ) : (
+                pickerUnits.slice(0, 80).map((u) => (
+                  <div
+                    key={u.id}
+                    className="p-2.5 rounded-xl bg-surface-950 border border-surface-800 flex items-center justify-between gap-2"
+                  >
+                    <div className="min-w-0">
+                      <p className="font-bold text-sm text-white truncate">{u.name}</p>
+                      <p className="text-[11px] text-slate-400 truncate">
+                        {u.unit_code} · {u.keywords.slice(0, 2).join(', ')}
+                      </p>
+                    </div>
+                    <div className="flex flex-wrap gap-1 shrink-0 justify-end">
+                      {u.point_values.map((pts, idx) => (
+                        <button
+                          key={`${u.id}-${pts}-${idx}`}
+                          type="button"
+                          onClick={() => addUnitToTeam(activeTeam.id, u, idx)}
+                          className="px-2 py-1 rounded-lg bg-emerald-600/20 hover:bg-emerald-500 text-emerald-300 hover:text-slate-950 border border-emerald-500/40 text-xs font-mono font-bold transition"
+                        >
+                          +{pts}
+                        </button>
+                      ))}
+                    </div>
                   </div>
-                  <div className="flex flex-wrap gap-1 shrink-0 justify-end">
-                    {u.point_values.map((pts, idx) => (
-                      <button
-                        key={`${u.id}-${pts}`}
-                        type="button"
-                        onClick={() => addUnitToTeam(activeTeam.id, u, idx)}
-                        className="px-2 py-1 rounded-lg bg-emerald-600/20 hover:bg-emerald-500 text-emerald-300 hover:text-slate-950 border border-emerald-500/40 text-xs font-mono font-bold transition"
-                      >
-                        +{pts}
-                      </button>
-                    ))}
-                  </div>
-                </div>
-              ))}
+                ))
+              )}
             </div>
           </section>
         </div>

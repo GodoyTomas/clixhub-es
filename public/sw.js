@@ -1,9 +1,10 @@
-const CACHE_NAME = 'clixhub-es-v2';
+const CACHE_NAME = 'clixhub-es-v3';
 const CORE_ASSETS = [
   '/',
   '/teams',
   '/play',
   '/rules',
+  '/compare',
   '/manifest.json',
   '/icons/icon.svg',
 ];

@@ -211,7 +211,8 @@ function resolveStatCell(
   slot: PowerSlot,
   rawValue: number | string | undefined,
   rawPower: string | undefined,
-  specialPowers: UnitSpecialPower[]
+  specialPowers: UnitSpecialPower[],
+  specialBlockIndex = 0
 ): CombatStatCell {
   const value: number | '★' | null =
     rawValue === undefined || rawValue === null || rawValue === ''
@@ -226,8 +227,16 @@ function resolveStatCell(
     return { value, color: 'none' };
   }
 
-  if (rawPower === 'special') {
-    const sp = specialPowers.find((p) => p.slot === slot);
+  const normalized = rawPower.toLowerCase();
+  const specialMatch = normalized.match(/^special(?:_?(\d+))?$/);
+  if (specialMatch) {
+    const slotSpecials = specialPowers.filter((p) => p.slot === slot);
+    const explicitIdx = specialMatch[1] ? Math.max(0, Number(specialMatch[1]) - 1) : null;
+    const targetIdx =
+      explicitIdx !== null
+        ? Math.min(explicitIdx, Math.max(0, slotSpecials.length - 1))
+        : Math.min(specialBlockIndex, Math.max(0, slotSpecials.length - 1));
+    const sp = slotSpecials[targetIdx] ?? slotSpecials[0];
     return {
       value,
       color: 'white',
@@ -235,7 +244,7 @@ function resolveStatCell(
     };
   }
 
-  const pac = PAC_BY_ID[rawPower];
+  const pac = PAC_BY_ID[normalized] ?? PAC_BY_ID[rawPower];
   if (pac) {
     return {
       value,
@@ -355,21 +364,77 @@ function normalizeDetail(detail: HcUnitsDetail, setName: string): Unit {
     });
   }
 
+  const specialBlockTracker: Record<PowerSlot, { inSpecial: boolean; blockIndex: number }> = {
+    speed: { inSpecial: false, blockIndex: -1 },
+    attack: { inSpecial: false, blockIndex: -1 },
+    defense: { inSpecial: false, blockIndex: -1 },
+    damage: { inSpecial: false, blockIndex: -1 },
+  };
+
+  const nextBlockIndex = (slot: PowerSlot, rawPower?: string): number => {
+    const isSpec = Boolean(rawPower && /^special(?:_?\d+)?$/i.test(rawPower));
+    const state = specialBlockTracker[slot];
+    if (isSpec) {
+      if (!state.inSpecial) {
+        state.blockIndex += 1;
+        state.inSpecial = true;
+      }
+      return Math.max(0, state.blockIndex);
+    }
+    state.inSpecial = false;
+    return 0;
+  };
+
   const dial: DialClick[] = (detail.dial ?? []).map((d) => {
-    const defCell = resolveStatCell('defense', d.defense_value, d.defense_power, specialPowers);
-    const spDef = defCell.special_power_id
-      ? specialPowers.find((s) => s.id === defCell.special_power_id)
-      : undefined;
-    const isStop = Boolean(spDef && /\bSTOP\b/.test(spDef.description_en));
+    const speedCell = resolveStatCell(
+      'speed',
+      d.speed_value,
+      d.speed_power,
+      specialPowers,
+      nextBlockIndex('speed', d.speed_power)
+    );
+    const attackCell = resolveStatCell(
+      'attack',
+      d.attack_value,
+      d.attack_power,
+      specialPowers,
+      nextBlockIndex('attack', d.attack_power)
+    );
+    const defCell = resolveStatCell(
+      'defense',
+      d.defense_value,
+      d.defense_power,
+      specialPowers,
+      nextBlockIndex('defense', d.defense_power)
+    );
+    const damageCell = resolveStatCell(
+      'damage',
+      d.damage_value,
+      d.damage_power,
+      specialPowers,
+      nextBlockIndex('damage', d.damage_power)
+    );
+
+    const activeSpecialIds = [
+      speedCell.special_power_id,
+      attackCell.special_power_id,
+      defCell.special_power_id,
+      damageCell.special_power_id,
+    ].filter(Boolean);
+
+    const isStop = activeSpecialIds.some((spId) => {
+      const sp = specialPowers.find((s) => s.id === spId);
+      return Boolean(sp && /\bSTOP\b/.test(sp.description_en));
+    });
 
     return {
       click: d.click_number,
       starting_line: d.starting_line ? 'green' : undefined,
       is_stop_click: isStop,
-      speed: resolveStatCell('speed', d.speed_value, d.speed_power, specialPowers),
-      attack: resolveStatCell('attack', d.attack_value, d.attack_power, specialPowers),
+      speed: speedCell,
+      attack: attackCell,
       defense: defCell,
-      damage: resolveStatCell('damage', d.damage_value, d.damage_power, specialPowers),
+      damage: damageCell,
     };
   });
 

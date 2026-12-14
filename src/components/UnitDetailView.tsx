@@ -1,9 +1,11 @@
 'use client';
 
-import React, { useState } from 'react';
+import React, { useEffect, useState } from 'react';
 import Link from 'next/link';
 import {
   ArrowLeft,
+  ArrowLeftRight,
+  Briefcase,
   Crosshair,
   Languages,
   Loader2,
@@ -24,9 +26,30 @@ interface UnitDetailViewProps {
 }
 
 export function UnitDetailView({ unit }: UnitDetailViewProps) {
-  const { langMode, teams, activeTeamId, addUnitToTeam } = useApp();
+  const {
+    langMode,
+    teams,
+    activeTeamId,
+    addUnitToTeam,
+    ownedUnitIds,
+    toggleOwnedUnit,
+    favoriteUnitIds,
+    toggleFavoriteUnit,
+    compareUnitIds,
+    toggleCompareUnit,
+    cacheUnitOffline,
+  } = useApp();
   const [selectedTeamId, setSelectedTeamId] = useState<string>(activeTeamId ?? teams[0]?.id ?? '');
   const [selectedPointIdx, setSelectedPointIdx] = useState<number>(0);
+
+  // Cache viewed full unit dial for offline tabletop access
+  useEffect(() => {
+    cacheUnitOffline(unit);
+  }, [unit, cacheUnitOffline]);
+
+  const isOwned = ownedUnitIds.includes(unit.id);
+  const isFav = favoriteUnitIds.includes(unit.id);
+  const isComparing = compareUnitIds.includes(unit.id);
 
   // Live translation overrides (from /api/translate)
   const [liveTranslations, setLiveTranslations] = useState<
@@ -109,6 +132,46 @@ export function UnitDetailView({ unit }: UnitDetailViewProps) {
             </div>
 
             <p className="text-xs text-slate-400">{unit.expansion_name}</p>
+
+            {/* Quick Collection / Favorite / Compare Actions */}
+            <div className="grid grid-cols-3 gap-1.5">
+              <button
+                type="button"
+                onClick={() => toggleOwnedUnit(unit.id, unit.name)}
+                className={`py-2 px-2 rounded-xl border text-[11px] font-bold flex items-center justify-center gap-1 transition ${
+                  isOwned
+                    ? 'bg-emerald-500/20 border-emerald-400 text-emerald-200'
+                    : 'bg-surface-950 border-surface-700 text-slate-300 hover:border-slate-500'
+                }`}
+              >
+                <Briefcase className="w-3.5 h-3.5" />
+                {isOwned ? 'La tengo' : 'Maletín'}
+              </button>
+              <button
+                type="button"
+                onClick={() => toggleFavoriteUnit(unit.id, unit.name)}
+                className={`py-2 px-2 rounded-xl border text-[11px] font-bold flex items-center justify-center gap-1 transition ${
+                  isFav
+                    ? 'bg-amber-500/20 border-amber-400 text-amber-200'
+                    : 'bg-surface-950 border-surface-700 text-slate-300 hover:border-slate-500'
+                }`}
+              >
+                <Star className={`w-3.5 h-3.5 ${isFav ? 'fill-current' : ''}`} />
+                Favorita
+              </button>
+              <button
+                type="button"
+                onClick={() => toggleCompareUnit(unit.id, unit.name)}
+                className={`py-2 px-2 rounded-xl border text-[11px] font-bold flex items-center justify-center gap-1 transition ${
+                  isComparing
+                    ? 'bg-indigo-500/25 border-indigo-400 text-indigo-200'
+                    : 'bg-surface-950 border-surface-700 text-slate-300 hover:border-slate-500'
+                }`}
+              >
+                <ArrowLeftRight className="w-3.5 h-3.5" />
+                {isComparing ? 'En comp.' : 'Comparar'}
+              </button>
+            </div>
 
             {/* Range / Targets / Base */}
             <div className="grid grid-cols-3 gap-2 pt-2 border-t border-surface-800 text-center">

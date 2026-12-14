@@ -2,6 +2,7 @@
 
 import React, { useMemo, useState } from 'react';
 import {
+  Ban,
   Crosshair,
   Footprints,
   Heart,
@@ -18,13 +19,17 @@ import {
 } from 'lucide-react';
 import { getPacPower, POWER_COLOR_STYLES, SLOT_LABELS_ES } from '@/data/pac-powers';
 import { useApp } from '@/context/AppContext';
-import { CombatStatCell, PowerSlot, Unit } from '@/types/heroclix';
+import { CombatStatCell, MatchStatModifiers, PowerSlot, Unit } from '@/types/heroclix';
 
 interface InteractiveDialProps {
   unit: Unit;
   initialClick?: number;
   controlledClick?: number;
   onClickChange?: (click: number) => void;
+  onStopTriggered?: (stopClick: number) => void;
+  modifiers?: MatchStatModifiers;
+  outwittedSlots?: PowerSlot[];
+  inHindering?: boolean;
   compact?: boolean;
 }
 
@@ -54,9 +59,13 @@ export function InteractiveDial({
   initialClick = 1,
   controlledClick,
   onClickChange,
+  onStopTriggered,
+  modifiers,
+  outwittedSlots = [],
+  inHindering = false,
   compact = false,
 }: InteractiveDialProps) {
-  const { langMode } = useApp();
+  const { langMode, showToast } = useApp();
   const [internalClick, setInternalClick] = useState<number>(initialClick);
   const [selectedSlot, setSelectedSlot] = useState<PowerSlot | null>('speed');
   const [showFullTable, setShowFullTable] = useState(false);
@@ -71,6 +80,37 @@ export function InteractiveDial({
       onClickChange(clamped);
     } else {
       setInternalClick(clamped);
+    }
+  };
+
+  /**
+   * Apply N damage clicks, stopping automatically if a STOP click is revealed along the way!
+   */
+  const applyDamage = (amount: number) => {
+    if (isKO || amount <= 0) return;
+    let next = currentClick;
+    let hitStop: number | null = null;
+
+    for (let step = 0; step < amount; step++) {
+      next += 1;
+      if (next > maxClicks) {
+        next = maxClicks + 1;
+        break;
+      }
+      const revealed = unit.dial.find((d) => d.click === next);
+      if (revealed?.is_stop_click) {
+        hitStop = next;
+        break;
+      }
+    }
+
+    setClick(next);
+    if (hitStop !== null) {
+      if (onStopTriggered) {
+        onStopTriggered(hitStop);
+      } else {
+        showToast(`¡STOP click en clic ${hitStop}! Se detuvo el giro del dial.`);
+      }
     }
   };
 
@@ -109,6 +149,7 @@ export function InteractiveDial({
 
   const activeInfo =
     clickData && selectedSlot ? resolveCellInfo(selectedSlot, clickData[selectedSlot]) : null;
+  const activeSlotOutwitted = selectedSlot ? outwittedSlots.includes(selectedSlot) : false;
 
   return (
     <div className="bg-surface-900 border border-surface-700/80 rounded-2xl p-4 space-y-4">
@@ -122,8 +163,13 @@ export function InteractiveDial({
             {isKO ? 'KO' : `Clic ${currentClick} / ${maxClicks}`}
           </span>
           {clickData?.is_stop_click && (
-            <span className="text-[11px] font-black px-2 py-0.5 rounded-full bg-red-600/20 border border-red-500 text-red-300">
+            <span className="text-[11px] font-black px-2 py-0.5 rounded-full bg-red-600/20 border border-red-500 text-red-300 animate-pulse">
               STOP
+            </span>
+          )}
+          {inHindering && (
+            <span className="text-[10px] font-bold px-2 py-0.5 rounded-full bg-emerald-600/20 border border-emerald-500/50 text-emerald-300">
+              Hindering (+1 Def Rango)
             </span>
           )}
         </div>
@@ -178,6 +224,11 @@ export function InteractiveDial({
               const style = POWER_COLOR_STYLES[cell.color];
               const info = resolveCellInfo(slot, cell);
               const isSelected = selectedSlot === slot;
+              const isOutwitted = outwittedSlots.includes(slot);
+              const mod = modifiers?.[slot] ?? 0;
+              const effectiveVal =
+                typeof cell.value === 'number' ? Math.max(0, cell.value + mod) : cell.value;
+
               return (
                 <button
                   key={slot}
@@ -189,24 +240,48 @@ export function InteractiveDial({
                     isSelected
                       ? 'border-white ring-4 ' + style.ring + ' scale-[1.02]'
                       : style.border + ' opacity-95 hover:opacity-100'
-                  }`}
+                  } ${isOutwitted ? 'opacity-65' : ''}`}
                 >
                   <div className="flex items-center gap-1 text-[10px] sm:text-xs font-bold uppercase opacity-90">
                     <SlotIcon slot={slot} unit={unit} />
                     <span className="hidden sm:inline">{SLOT_LABELS_ES[slot]}</span>
                   </div>
-                  <div className="text-2xl sm:text-3xl font-black leading-none my-1.5 font-mono">
-                    {cell.value ?? '-'}
+                  <div className="flex items-baseline justify-center gap-1 my-1.5 font-mono">
+                    <span className="text-2xl sm:text-3xl font-black leading-none">
+                      {effectiveVal ?? '-'}
+                    </span>
+                    {mod !== 0 && typeof cell.value === 'number' && (
+                      <span
+                        className={`text-[10px] font-black px-1 py-0.5 rounded bg-slate-950/80 ${
+                          mod > 0 ? 'text-emerald-300' : 'text-rose-300'
+                        }`}
+                      >
+                        {mod > 0 ? `+${mod}` : mod}
+                      </span>
+                    )}
                   </div>
-                  <div className="text-[10px] font-bold truncate w-full text-center opacity-95">
+                  <div
+                    className={`text-[10px] font-bold truncate w-full text-center opacity-95 ${
+                      isOutwitted ? 'line-through' : ''
+                    }`}
+                  >
                     {info
                       ? langMode === 'en'
                         ? info.titleEn
                         : info.titleEs.split(' (')[0]
                       : '—'}
                   </div>
-                  {cell.color === 'white' && (
+                  {cell.color === 'white' && !isOutwitted && (
                     <Sparkles className="w-3.5 h-3.5 absolute top-1.5 right-1.5 text-sky-600" />
+                  )}
+                  {isOutwitted && (
+                    <span
+                      className="absolute top-1 right-1 inline-flex items-center gap-0.5 px-1 py-0.5 rounded bg-rose-600 text-white text-[8px] font-black uppercase"
+                      title="Poder anulado por Outwit"
+                    >
+                      <Ban className="w-2.5 h-2.5" />
+                      OUTWIT
+                    </span>
                   )}
                 </button>
               );
@@ -215,26 +290,35 @@ export function InteractiveDial({
         )
       )}
 
-      {/* Click Turning Controls */}
+      {/* Click Turning Controls (with Multi-Damage + STOP protection) */}
       <div className="flex flex-wrap items-center justify-between gap-2">
-        <div className="flex items-center gap-2">
+        <div className="flex flex-wrap items-center gap-1.5">
           <button
             type="button"
             onClick={() => setClick(currentClick - 1)}
             disabled={currentClick <= 1}
-            className="flex items-center gap-1.5 px-3 py-2 rounded-xl bg-emerald-600/20 hover:bg-emerald-600/35 disabled:opacity-40 border border-emerald-500/40 text-emerald-300 text-xs font-bold transition"
+            className="flex items-center gap-1 px-2.5 py-2 rounded-xl bg-emerald-600/20 hover:bg-emerald-600/35 disabled:opacity-40 border border-emerald-500/40 text-emerald-300 text-xs font-bold transition"
           >
             <Heart className="w-3.5 h-3.5" />
             <Minus className="w-3 h-3" /> Curar
           </button>
-          <button
-            type="button"
-            onClick={() => setClick(currentClick + 1)}
-            disabled={isKO}
-            className="flex items-center gap-1.5 px-3 py-2 rounded-xl bg-rose-600/20 hover:bg-rose-600/35 disabled:opacity-40 border border-rose-500/40 text-rose-300 text-xs font-bold transition"
-          >
-            <Plus className="w-3 h-3" /> Daño (+1 clic)
-          </button>
+          {[1, 2, 3, 4].map((dmg) => (
+            <button
+              key={dmg}
+              type="button"
+              onClick={() => applyDamage(dmg)}
+              disabled={isKO}
+              className={`flex items-center gap-0.5 px-2.5 py-2 rounded-xl disabled:opacity-40 border text-xs font-mono font-black transition ${
+                dmg === 1
+                  ? 'bg-rose-600/25 hover:bg-rose-600/40 border-rose-500/50 text-rose-200'
+                  : 'bg-rose-950/50 hover:bg-rose-900/60 border-rose-700/50 text-rose-300'
+              }`}
+              title={`Aplicar ${dmg} de daño (se frena automáticamente en STOP)`}
+            >
+              <Plus className="w-3 h-3" />
+              {dmg}
+            </button>
+          ))}
           <button
             type="button"
             onClick={() => setClick(initialClick)}
@@ -302,9 +386,18 @@ export function InteractiveDial({
                       POWER_COLOR_STYLES[clickData[selectedSlot].color].bg
                     } border border-white/40`}
                   />
-                  <h4 className="font-bold text-sm text-white">
+                  <h4
+                    className={`font-bold text-sm text-white ${
+                      activeSlotOutwitted ? 'line-through text-rose-300' : ''
+                    }`}
+                  >
                     {langMode === 'en' ? activeInfo.titleEn : activeInfo.titleEs}
                   </h4>
+                  {activeSlotOutwitted && (
+                    <span className="text-[10px] font-black px-1.5 py-0.5 rounded bg-rose-600/30 border border-rose-500 text-rose-300">
+                      ANULADO (OUTWIT)
+                    </span>
+                  )}
                   {langMode === 'dual' && activeInfo.titleEs !== activeInfo.titleEn && (
                     <span className="text-xs text-slate-400">({activeInfo.titleEn})</span>
                   )}

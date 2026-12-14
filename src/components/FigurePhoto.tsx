@@ -33,17 +33,57 @@ export function FigurePhoto({ unit, editable = false, className = '' }: FigurePh
     }
   };
 
-  const handleFileChange = (e: React.ChangeEvent<HTMLInputElement>) => {
+  const compressImageFile = (file: File): Promise<string> => {
+    return new Promise((resolve, reject) => {
+      const reader = new FileReader();
+      reader.onerror = () => reject(new Error('No se pudo leer la imagen'));
+      reader.onload = () => {
+        const img = new Image();
+        img.onerror = () => {
+          if (typeof reader.result === 'string') resolve(reader.result);
+          else reject(new Error('Formato de imagen inválido'));
+        };
+        img.onload = () => {
+          const MAX_DIM = 600;
+          let { width, height } = img;
+          if (width > MAX_DIM || height > MAX_DIM) {
+            const ratio = Math.min(MAX_DIM / width, MAX_DIM / height);
+            width = Math.max(1, Math.round(width * ratio));
+            height = Math.max(1, Math.round(height * ratio));
+          }
+          const canvas = document.createElement('canvas');
+          canvas.width = width;
+          canvas.height = height;
+          const ctx = canvas.getContext('2d');
+          if (!ctx) {
+            if (typeof reader.result === 'string') resolve(reader.result);
+            else reject(new Error('Canvas no disponible'));
+            return;
+          }
+          ctx.drawImage(img, 0, 0, width, height);
+          const webp = canvas.toDataURL('image/webp', 0.82);
+          if (webp.startsWith('data:image/webp')) {
+            resolve(webp);
+          } else {
+            resolve(canvas.toDataURL('image/jpeg', 0.82));
+          }
+        };
+        img.src = String(reader.result);
+      };
+      reader.readAsDataURL(file);
+    });
+  };
+
+  const handleFileChange = async (e: React.ChangeEvent<HTMLInputElement>) => {
     const file = e.target.files?.[0];
     if (!file) return;
-    const reader = new FileReader();
-    reader.onload = () => {
-      if (typeof reader.result === 'string') {
-        setUnitPhoto(unit.id, reader.result);
-        setEditorOpen(false);
-      }
-    };
-    reader.readAsDataURL(file);
+    try {
+      const compressed = await compressImageFile(file);
+      setUnitPhoto(unit.id, compressed);
+      setEditorOpen(false);
+    } catch {
+      // Fallback: ignore invalid files
+    }
   };
 
   const handleSaveUrl = (e: React.FormEvent) => {

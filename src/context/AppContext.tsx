@@ -20,6 +20,8 @@ export interface ExplorerPersistedState {
   selectedRarity: UnitRarity | 'all';
   selectedPower: string;
   maxPoints: string;
+  onlyOwned: boolean;
+  onlyFavorites: boolean;
   sortBy: 'name' | 'points_asc' | 'points_desc' | 'number';
   showFilters: boolean;
   visibleCount: number;
@@ -37,6 +39,8 @@ export const DEFAULT_EXPLORER_STATE: ExplorerPersistedState = {
   selectedRarity: 'all',
   selectedPower: 'all',
   maxPoints: '',
+  onlyOwned: false,
+  onlyFavorites: false,
   sortBy: 'number',
   showFilters: false,
   visibleCount: 36,
@@ -56,16 +60,34 @@ interface AppContextValue {
   activeTeamId: string | null;
   setActiveTeamId: (id: string | null) => void;
   createTeam: (name: string, pointLimit: number, format: FormatLegality) => SavedTeam;
+  importTeam: (team: Omit<SavedTeam, 'id' | 'createdAt' | 'updatedAt'>) => SavedTeam;
   deleteTeam: (id: string) => void;
   addUnitToTeam: (teamId: string, unit: Unit, pointIndex?: number) => void;
   removeMemberFromTeam: (teamId: string, instanceId: string) => void;
-  updateTeamMeta: (teamId: string, patch: Partial<Pick<SavedTeam, 'name' | 'pointLimit' | 'format' | 'notes'>>) => void;
+  updateTeamMeta: (
+    teamId: string,
+    patch: Partial<Pick<SavedTeam, 'name' | 'pointLimit' | 'format' | 'notes'>>
+  ) => void;
   matchSession: MatchSession | null;
   startMatchFromTeam: (team: SavedTeam) => void;
   updateMatchSession: (updater: (prev: MatchSession) => MatchSession) => void;
   clearMatchSession: () => void;
   customPhotos: Record<string, string>;
   setUnitPhoto: (unitId: string, dataOrUrl: string) => void;
+  // Collection ("Mi Maletín") & Favorites
+  ownedUnitIds: string[];
+  toggleOwnedUnit: (unitId: string, unitName?: string) => void;
+  favoriteUnitIds: string[];
+  toggleFavoriteUnit: (unitId: string, unitName?: string) => void;
+  // Side-by-side Comparator (up to 2 units)
+  compareUnitIds: string[];
+  toggleCompareUnit: (unitId: string, unitName?: string) => void;
+  clearCompareUnits: () => void;
+  // Offline Tournament Cache (full unit dials saved in localStorage)
+  offlineUnitCache: Record<string, Unit>;
+  cacheUnitOffline: (unit: Unit) => void;
+  cacheTeamUnitsOffline: (team: SavedTeam) => Promise<number>;
+  isTeamCachedOffline: (team: SavedTeam) => boolean;
   toast: string | null;
   showToast: (msg: string) => void;
 }
@@ -78,6 +100,10 @@ const STORAGE_KEYS = {
   MATCH: 'clixhub_match_v2',
   PHOTOS: 'clixhub_custom_photos_v1',
   EXPLORER: 'clixhub_explorer_v1',
+  OWNED: 'clixhub_owned_v1',
+  FAVORITES: 'clixhub_favorites_v1',
+  COMPARE: 'clixhub_compare_v1',
+  OFFLINE_UNITS: 'clixhub_offline_units_v1',
 };
 
 const DEFAULT_TEAM: SavedTeam = {
@@ -97,6 +123,7 @@ const DEFAULT_TEAM: SavedTeam = {
       startingClick: 1,
       keywords: ['Avengers', 'Wakanda', 'Ruler', 'Scientist', 'Martial Artist'],
       teamAbilities: ['avengers'],
+      formats: ['Modern', 'Silver', 'Golden', 'Pulp'],
     },
     {
       instanceId: 'seed-m2',
@@ -109,6 +136,7 @@ const DEFAULT_TEAM: SavedTeam = {
       startingClick: 1,
       keywords: ['Avengers', 'Soldier', 'Martial Artist'],
       teamAbilities: ['avengers'],
+      formats: ['Modern', 'Silver', 'Golden', 'Pulp'],
     },
     {
       instanceId: 'seed-m3',
@@ -121,6 +149,7 @@ const DEFAULT_TEAM: SavedTeam = {
       startingClick: 1,
       keywords: ['Avengers', 'Armor', 'Scientist'],
       teamAbilities: ['avengers'],
+      formats: ['Modern', 'Silver', 'Golden', 'Pulp'],
     },
     {
       instanceId: 'seed-m4',
@@ -133,6 +162,7 @@ const DEFAULT_TEAM: SavedTeam = {
       startingClick: 1,
       keywords: ['Avengers', 'Mystical'],
       teamAbilities: ['avengers', 'mystics'],
+      formats: ['Modern', 'Silver', 'Golden', 'Pulp'],
     },
   ],
   notes: 'Equipo Temático Avengers con figuras reales de AV60.',
@@ -149,6 +179,10 @@ export function AppProvider({ children }: { children: React.ReactNode }) {
   const [activeTeamId, setActiveTeamId] = useState<string | null>(DEFAULT_TEAM.id);
   const [matchSession, setMatchSession] = useState<MatchSession | null>(null);
   const [customPhotos, setCustomPhotos] = useState<Record<string, string>>({});
+  const [ownedUnitIds, setOwnedUnitIds] = useState<string[]>([]);
+  const [favoriteUnitIds, setFavoriteUnitIds] = useState<string[]>([]);
+  const [compareUnitIds, setCompareUnitIds] = useState<string[]>([]);
+  const [offlineUnitCache, setOfflineUnitCache] = useState<Record<string, Unit>>({});
   const [toast, setToast] = useState<string | null>(null);
   const [hydrated, setHydrated] = useState(false);
 
@@ -158,11 +192,11 @@ export function AppProvider({ children }: { children: React.ReactNode }) {
 
   useEffect(() => {
     if (!toast) return;
-    const t = setTimeout(() => setToast(null), 2800);
+    const t = setTimeout(() => setToast(null), 3000);
     return () => clearTimeout(t);
   }, [toast]);
 
-  // Hydrate from localStorage
+  // Hydrate from localStorage / sessionStorage
   useEffect(() => {
     try {
       const savedLang = localStorage.getItem(STORAGE_KEYS.LANG) as LanguageMode | null;
@@ -189,6 +223,30 @@ export function AppProvider({ children }: { children: React.ReactNode }) {
         setCustomPhotos(JSON.parse(savedPhotosRaw));
       }
 
+      const savedOwnedRaw = localStorage.getItem(STORAGE_KEYS.OWNED);
+      if (savedOwnedRaw) {
+        const parsed = JSON.parse(savedOwnedRaw);
+        if (Array.isArray(parsed)) setOwnedUnitIds(parsed);
+      }
+
+      const savedFavRaw = localStorage.getItem(STORAGE_KEYS.FAVORITES);
+      if (savedFavRaw) {
+        const parsed = JSON.parse(savedFavRaw);
+        if (Array.isArray(parsed)) setFavoriteUnitIds(parsed);
+      }
+
+      const savedCompareRaw = localStorage.getItem(STORAGE_KEYS.COMPARE);
+      if (savedCompareRaw) {
+        const parsed = JSON.parse(savedCompareRaw);
+        if (Array.isArray(parsed)) setCompareUnitIds(parsed.slice(0, 2));
+      }
+
+      const savedOfflineRaw = localStorage.getItem(STORAGE_KEYS.OFFLINE_UNITS);
+      if (savedOfflineRaw) {
+        const parsed = JSON.parse(savedOfflineRaw);
+        if (parsed && typeof parsed === 'object') setOfflineUnitCache(parsed);
+      }
+
       const savedExplorerRaw = sessionStorage.getItem(STORAGE_KEYS.EXPLORER);
       if (savedExplorerRaw) {
         const parsed = JSON.parse(savedExplorerRaw);
@@ -196,14 +254,13 @@ export function AppProvider({ children }: { children: React.ReactNode }) {
           setExplorerState((prev) => ({
             ...prev,
             ...parsed,
-            // Preserve in-memory cachedUnits if already loaded during SPA navigation
             cachedUnits: prev.cachedUnits,
             cachedKey: prev.cachedKey,
           }));
         }
       }
     } catch {
-      // ignore localStorage/sessionStorage parse errors
+      // ignore storage parse errors
     } finally {
       setHydrated(true);
     }
@@ -249,6 +306,34 @@ export function AppProvider({ children }: { children: React.ReactNode }) {
     } catch {}
   }, [customPhotos, hydrated]);
 
+  useEffect(() => {
+    if (!hydrated) return;
+    try {
+      localStorage.setItem(STORAGE_KEYS.OWNED, JSON.stringify(ownedUnitIds));
+    } catch {}
+  }, [ownedUnitIds, hydrated]);
+
+  useEffect(() => {
+    if (!hydrated) return;
+    try {
+      localStorage.setItem(STORAGE_KEYS.FAVORITES, JSON.stringify(favoriteUnitIds));
+    } catch {}
+  }, [favoriteUnitIds, hydrated]);
+
+  useEffect(() => {
+    if (!hydrated) return;
+    try {
+      localStorage.setItem(STORAGE_KEYS.COMPARE, JSON.stringify(compareUnitIds));
+    } catch {}
+  }, [compareUnitIds, hydrated]);
+
+  useEffect(() => {
+    if (!hydrated) return;
+    try {
+      localStorage.setItem(STORAGE_KEYS.OFFLINE_UNITS, JSON.stringify(offlineUnitCache));
+    } catch {}
+  }, [offlineUnitCache, hydrated]);
+
   const setLangMode = useCallback((mode: LanguageMode) => {
     setLangModeState(mode);
   }, []);
@@ -268,6 +353,23 @@ export function AppProvider({ children }: { children: React.ReactNode }) {
       setTeams((prev) => [newTeam, ...prev]);
       setActiveTeamId(newTeam.id);
       showToast(`Equipo "${newTeam.name}" creado`);
+      return newTeam;
+    },
+    [showToast]
+  );
+
+  const importTeam = useCallback(
+    (payload: Omit<SavedTeam, 'id' | 'createdAt' | 'updatedAt'>): SavedTeam => {
+      const now = new Date().toISOString();
+      const newTeam: SavedTeam = {
+        ...payload,
+        id: `team-imp-${Date.now()}`,
+        createdAt: now,
+        updatedAt: now,
+      };
+      setTeams((prev) => [newTeam, ...prev]);
+      setActiveTeamId(newTeam.id);
+      showToast(`Equipo "${newTeam.name}" importado (${newTeam.members.length} figuras)`);
       return newTeam;
     },
     [showToast]
@@ -302,6 +404,7 @@ export function AppProvider({ children }: { children: React.ReactNode }) {
         startingClick,
         keywords: unit.keywords,
         teamAbilities: unit.team_abilities,
+        formats: unit.formats,
       };
       setTeams((prev) =>
         prev.map((t) =>
@@ -347,9 +450,12 @@ export function AppProvider({ children }: { children: React.ReactNode }) {
     (team: SavedTeam) => {
       const session: MatchSession = {
         teamName: team.name,
+        pointLimit: team.pointLimit,
         turnNumber: 1,
+        actionsUsedThisTurn: 0,
         myVictoryPoints: 0,
         opponentVictoryPoints: 0,
+        opponentEntries: [],
         timerSecondsRemaining: 50 * 60,
         timerDurationSeconds: 50 * 60,
         units: team.members.map((m) => ({
@@ -360,7 +466,11 @@ export function AppProvider({ children }: { children: React.ReactNode }) {
           startingClick: m.startingClick,
           currentClick: m.startingClick,
           actionTokens: 0,
+          actedThisTurn: false,
           isKO: false,
+          modifiers: { speed: 0, attack: 0, defense: 0, damage: 0 },
+          outwittedSlots: [],
+          inHindering: false,
         })),
         updatedAt: new Date().toISOString(),
       };
@@ -398,6 +508,102 @@ export function AppProvider({ children }: { children: React.ReactNode }) {
     [showToast]
   );
 
+  const toggleOwnedUnit = useCallback(
+    (unitId: string, unitName?: string) => {
+      setOwnedUnitIds((prev) => {
+        const exists = prev.includes(unitId);
+        showToast(
+          exists
+            ? `${unitName ?? 'Figura'} quitada de Mi Maletín`
+            : `${unitName ?? 'Figura'} agregada a Mi Maletín`
+        );
+        return exists ? prev.filter((id) => id !== unitId) : [...prev, unitId];
+      });
+    },
+    [showToast]
+  );
+
+  const toggleFavoriteUnit = useCallback(
+    (unitId: string, unitName?: string) => {
+      setFavoriteUnitIds((prev) => {
+        const exists = prev.includes(unitId);
+        showToast(
+          exists
+            ? `${unitName ?? 'Figura'} quitada de Favoritas`
+            : `${unitName ?? 'Figura'} guardada en Favoritas`
+        );
+        return exists ? prev.filter((id) => id !== unitId) : [...prev, unitId];
+      });
+    },
+    [showToast]
+  );
+
+  const toggleCompareUnit = useCallback(
+    (unitId: string, unitName?: string) => {
+      setCompareUnitIds((prev) => {
+        if (prev.includes(unitId)) {
+          return prev.filter((id) => id !== unitId);
+        }
+        if (prev.length >= 2) {
+          showToast(`Comparando con ${unitName ?? unitId} (reemplazó la 1ra selección)`);
+          return [prev[1], unitId];
+        }
+        showToast(`${unitName ?? 'Figura'} agregada al comparador (${prev.length + 1}/2)`);
+        return [...prev, unitId];
+      });
+    },
+    [showToast]
+  );
+
+  const clearCompareUnits = useCallback(() => {
+    setCompareUnitIds([]);
+  }, []);
+
+  const cacheUnitOffline = useCallback((unit: Unit) => {
+    if (!unit.dial || unit.dial.length === 0) return;
+    setOfflineUnitCache((prev) => ({ ...prev, [unit.id]: unit }));
+  }, []);
+
+  const cacheTeamUnitsOffline = useCallback(
+    async (team: SavedTeam): Promise<number> => {
+      const uniqueIds = Array.from(new Set(team.members.map((m) => m.unitId)));
+      if (uniqueIds.length === 0) return 0;
+
+      const results = await Promise.all(
+        uniqueIds.map((id) =>
+          fetch(`/api/units/${encodeURIComponent(id)}`)
+            .then((r) => (r.ok ? r.json() : null))
+            .then((d) => (d?.unit ? (d.unit as Unit) : null))
+            .catch(() => null)
+        )
+      );
+
+      const loaded: Record<string, Unit> = {};
+      let count = 0;
+      for (const u of results) {
+        if (u && u.dial && u.dial.length > 0) {
+          loaded[u.id] = u;
+          count++;
+        }
+      }
+
+      if (count > 0) {
+        setOfflineUnitCache((prev) => ({ ...prev, ...loaded }));
+        showToast(`Modo Torneo Offline: ${count} dial(es) guardados en tu dispositivo`);
+      }
+      return count;
+    },
+    [showToast]
+  );
+
+  const isTeamCachedOffline = useCallback(
+    (team: SavedTeam): boolean => {
+      if (team.members.length === 0) return false;
+      return team.members.every((m) => Boolean(offlineUnitCache[m.unitId]?.dial?.length));
+    },
+    [offlineUnitCache]
+  );
+
   return (
     <AppContext.Provider
       value={{
@@ -410,6 +616,7 @@ export function AppProvider({ children }: { children: React.ReactNode }) {
         activeTeamId,
         setActiveTeamId,
         createTeam,
+        importTeam,
         deleteTeam,
         addUnitToTeam,
         removeMemberFromTeam,
@@ -420,6 +627,17 @@ export function AppProvider({ children }: { children: React.ReactNode }) {
         clearMatchSession,
         customPhotos,
         setUnitPhoto,
+        ownedUnitIds,
+        toggleOwnedUnit,
+        favoriteUnitIds,
+        toggleFavoriteUnit,
+        compareUnitIds,
+        toggleCompareUnit,
+        clearCompareUnits,
+        offlineUnitCache,
+        cacheUnitOffline,
+        cacheTeamUnitsOffline,
+        isTeamCachedOffline,
         toast,
         showToast,
       }}

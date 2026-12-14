@@ -3,6 +3,8 @@
 import React, { useEffect, useMemo, useState } from 'react';
 import Link from 'next/link';
 import {
+  ArrowLeftRight,
+  Briefcase,
   Database,
   Filter,
   Loader2,
@@ -10,6 +12,7 @@ import {
   RefreshCw,
   Search,
   Sparkles,
+  Star,
   X,
 } from 'lucide-react';
 import { PAC_BY_ID, PAC_POWERS, POWER_COLOR_STYLES } from '@/data/pac-powers';
@@ -52,6 +55,13 @@ export function UnitExplorer({ initialUnits, expansions, syncStatus }: UnitExplo
     langMode,
     explorerState,
     setExplorerState,
+    ownedUnitIds,
+    toggleOwnedUnit,
+    favoriteUnitIds,
+    toggleFavoriteUnit,
+    compareUnitIds,
+    toggleCompareUnit,
+    clearCompareUnits,
   } = useApp();
 
   const {
@@ -62,6 +72,8 @@ export function UnitExplorer({ initialUnits, expansions, syncStatus }: UnitExplo
     selectedRarity,
     selectedPower,
     maxPoints,
+    onlyOwned,
+    onlyFavorites,
     sortBy,
     showFilters,
     visibleCount,
@@ -90,6 +102,10 @@ export function UnitExplorer({ initialUnits, expansions, syncStatus }: UnitExplo
     setExplorerState((prev) => ({ ...prev, selectedPower: val }));
   const setMaxPoints = (val: string) =>
     setExplorerState((prev) => ({ ...prev, maxPoints: val }));
+  const toggleOnlyOwned = () =>
+    setExplorerState((prev) => ({ ...prev, onlyOwned: !prev.onlyOwned, scrollY: 0 }));
+  const toggleOnlyFavorites = () =>
+    setExplorerState((prev) => ({ ...prev, onlyFavorites: !prev.onlyFavorites, scrollY: 0 }));
   const setSortBy = (val: 'name' | 'points_asc' | 'points_desc' | 'number') =>
     setExplorerState((prev) => ({ ...prev, sortBy: val }));
   const setShowFilters = (updater: (v: boolean) => boolean) =>
@@ -222,6 +238,8 @@ export function UnitExplorer({ initialUnits, expansions, syncStatus }: UnitExplo
     const maxPts = maxPoints ? Number(maxPoints) : null;
 
     const list = units.filter((u) => {
+      if (onlyOwned && !ownedUnitIds.includes(u.id)) return false;
+      if (onlyFavorites && !favoriteUnitIds.includes(u.id)) return false;
       if (selectedUniverse !== 'all' && u.universe !== selectedUniverse) return false;
       if (selectedFormat !== 'all' && !u.formats.includes(selectedFormat)) return false;
       if (selectedRarity !== 'all' && u.rarity !== selectedRarity) return false;
@@ -282,6 +300,10 @@ export function UnitExplorer({ initialUnits, expansions, syncStatus }: UnitExplo
     selectedRarity,
     selectedPower,
     maxPoints,
+    onlyOwned,
+    onlyFavorites,
+    ownedUnitIds,
+    favoriteUnitIds,
     sortBy,
   ]);
 
@@ -297,6 +319,8 @@ export function UnitExplorer({ initialUnits, expansions, syncStatus }: UnitExplo
     selectedRarity !== 'all',
     selectedPower !== 'all',
     Boolean(maxPoints),
+    onlyOwned,
+    onlyFavorites,
   ].filter(Boolean).length;
 
   const resetFilters = () => {
@@ -394,6 +418,45 @@ export function UnitExplorer({ initialUnits, expansions, syncStatus }: UnitExplo
               </span>
             )}
           </button>
+        </div>
+
+        {/* Quick Collection & Compare Pills */}
+        <div className="mt-3 flex flex-wrap items-center gap-2">
+          <button
+            type="button"
+            onClick={toggleOnlyOwned}
+            className={`inline-flex items-center gap-1.5 px-3 py-1.5 rounded-xl border text-xs font-bold transition ${
+              onlyOwned
+                ? 'bg-emerald-500/20 border-emerald-400 text-emerald-200'
+                : 'bg-surface-950/80 border-surface-700 text-slate-300 hover:border-slate-500'
+            }`}
+          >
+            <Briefcase className="w-3.5 h-3.5" />
+            Mi Maletín ({ownedUnitIds.length})
+          </button>
+          <button
+            type="button"
+            onClick={toggleOnlyFavorites}
+            className={`inline-flex items-center gap-1.5 px-3 py-1.5 rounded-xl border text-xs font-bold transition ${
+              onlyFavorites
+                ? 'bg-amber-500/20 border-amber-400 text-amber-200'
+                : 'bg-surface-950/80 border-surface-700 text-slate-300 hover:border-slate-500'
+            }`}
+          >
+            <Star className={`w-3.5 h-3.5 ${onlyFavorites ? 'fill-current' : ''}`} />
+            Favoritas ({favoriteUnitIds.length})
+          </button>
+          <Link
+            href="/compare"
+            className={`inline-flex items-center gap-1.5 px-3 py-1.5 rounded-xl border text-xs font-bold transition ${
+              compareUnitIds.length > 0
+                ? 'bg-indigo-500/20 border-indigo-400 text-indigo-200'
+                : 'bg-surface-950/80 border-surface-700 text-slate-300 hover:border-slate-500'
+            }`}
+          >
+            <ArrowLeftRight className="w-3.5 h-3.5" />
+            Comparador ({compareUnitIds.length}/2)
+          </Link>
         </div>
 
         {/* Expandable Advanced Filters */}
@@ -705,14 +768,58 @@ export function UnitExplorer({ initialUnits, expansions, syncStatus }: UnitExplo
                     )}
 
                     {/* Footer Actions */}
-                    <div className="mt-auto pt-2 border-t border-surface-800 flex items-center gap-2">
+                    <div className="mt-auto pt-2 border-t border-surface-800 flex items-center gap-1.5">
                       <Link
                         href={`/units/${unit.id}`}
                         onClick={rememberScroll}
                         className="flex-1 text-center py-2 rounded-xl bg-sky-500/15 hover:bg-sky-500/25 border border-sky-500/40 text-sky-300 text-xs font-bold transition"
                       >
-                        Ver Dial y Traducción
+                        Ver Dial
                       </Link>
+                      <button
+                        type="button"
+                        onClick={() => toggleOwnedUnit(unit.id, unit.name)}
+                        className={`p-2 rounded-xl border transition ${
+                          ownedUnitIds.includes(unit.id)
+                            ? 'bg-emerald-500/25 border-emerald-400 text-emerald-200'
+                            : 'bg-surface-950 hover:bg-surface-800 border-surface-700 text-slate-400 hover:text-white'
+                        }`}
+                        title={
+                          ownedUnitIds.includes(unit.id)
+                            ? 'En Mi Maletín (clic para quitar)'
+                            : 'Marcar como "La tengo" en Mi Maletín'
+                        }
+                      >
+                        <Briefcase className="w-3.5 h-3.5" />
+                      </button>
+                      <button
+                        type="button"
+                        onClick={() => toggleFavoriteUnit(unit.id, unit.name)}
+                        className={`p-2 rounded-xl border transition ${
+                          favoriteUnitIds.includes(unit.id)
+                            ? 'bg-amber-500/25 border-amber-400 text-amber-300'
+                            : 'bg-surface-950 hover:bg-surface-800 border-surface-700 text-slate-400 hover:text-white'
+                        }`}
+                        title="Guardar en Favoritas"
+                      >
+                        <Star
+                          className={`w-3.5 h-3.5 ${
+                            favoriteUnitIds.includes(unit.id) ? 'fill-current' : ''
+                          }`}
+                        />
+                      </button>
+                      <button
+                        type="button"
+                        onClick={() => toggleCompareUnit(unit.id, unit.name)}
+                        className={`p-2 rounded-xl border transition ${
+                          compareUnitIds.includes(unit.id)
+                            ? 'bg-indigo-500/30 border-indigo-400 text-indigo-200'
+                            : 'bg-surface-950 hover:bg-surface-800 border-surface-700 text-slate-400 hover:text-white'
+                        }`}
+                        title="Agregar al Comparador lado a lado"
+                      >
+                        <ArrowLeftRight className="w-3.5 h-3.5" />
+                      </button>
                       {targetTeamId && (
                         <button
                           type="button"
@@ -749,6 +856,30 @@ export function UnitExplorer({ initialUnits, expansions, syncStatus }: UnitExplo
             </div>
           )}
         </>
+      )}
+
+      {/* Floating Compare Bar */}
+      {compareUnitIds.length > 0 && (
+        <div className="fixed bottom-20 md:bottom-5 left-1/2 -translate-x-1/2 z-40 flex items-center gap-3 px-4 py-2.5 rounded-2xl bg-surface-900/95 border border-indigo-500/60 shadow-2xl shadow-indigo-950/60 backdrop-blur-md">
+          <span className="text-xs font-bold text-indigo-200 flex items-center gap-1.5">
+            <ArrowLeftRight className="w-4 h-4 text-indigo-400" />
+            Comparador: {compareUnitIds.length}/2 figuras
+          </span>
+          <Link
+            href="/compare"
+            className="px-3 py-1.5 rounded-xl bg-indigo-500 hover:bg-indigo-400 text-white text-xs font-black transition"
+          >
+            Comparar ahora →
+          </Link>
+          <button
+            type="button"
+            onClick={clearCompareUnits}
+            className="p-1 rounded-lg hover:bg-surface-800 text-slate-400 hover:text-white"
+            title="Limpiar selección"
+          >
+            <X className="w-4 h-4" />
+          </button>
+        </div>
       )}
     </div>
   );

@@ -173,6 +173,7 @@ export interface TeamMember {
   startingClick: number;
   keywords: string[];
   teamAbilities: string[];
+  formats?: FormatLegality[];
 }
 
 export interface SavedTeam {
@@ -186,6 +187,13 @@ export interface SavedTeam {
   updatedAt: string;
 }
 
+export interface MatchStatModifiers {
+  speed: number;
+  attack: number;
+  defense: number;
+  damage: number;
+}
+
 export interface MatchUnitState {
   instanceId: string;
   unitId: string;
@@ -194,15 +202,29 @@ export interface MatchUnitState {
   startingClick: number;
   currentClick: number; // > dial.length means KO
   actionTokens: 0 | 1 | 2;
+  actedThisTurn?: boolean;
   isKO: boolean;
+  modifiers?: MatchStatModifiers;
+  outwittedSlots?: PowerSlot[];
+  inHindering?: boolean;
   notes?: string;
+}
+
+export interface OpponentEntry {
+  id: string;
+  name: string;
+  points: number;
+  isKO: boolean;
 }
 
 export interface MatchSession {
   teamName: string;
+  pointLimit?: number;
   turnNumber: number;
+  actionsUsedThisTurn?: number;
   myVictoryPoints: number;
   opponentVictoryPoints: number;
+  opponentEntries?: OpponentEntry[];
   timerSecondsRemaining: number;
   timerDurationSeconds: number;
   units: MatchUnitState[];
