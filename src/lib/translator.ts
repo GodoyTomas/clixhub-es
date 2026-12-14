@@ -1,20 +1,14 @@
-import crypto from 'crypto';
-import fs from 'fs';
-import path from 'path';
 import { PAC_POWERS } from '@/data/pac-powers';
-import { getSupabaseAdminClient, getSupabaseClient } from './supabase';
 
 export interface TranslationResult {
   original: string;
   translated: string;
-  provider: 'cache' | 'gemini' | 'glossary-local';
+  provider: 'glossary-offline';
   glossaryMatches: string[];
 }
 
-const LOCAL_CACHE_PATH = path.join(process.cwd(), 'data', 'cache', 'translations.json');
-const memoryCache = new Map<string, string>();
-
 const HEROCLIX_GLOSSARY_RULES: Array<[RegExp, string]> = [
+  // Action & keyphrase headers
   [/\bFREE:/g, 'FREE (Acción Gratis):'],
   [/\bPOWER:/g, 'POWER (Acción de Poder):'],
   [/\bCLOSE:/g, 'CLOSE (Ataque Cuerpo a Cuerpo):'],
@@ -23,18 +17,46 @@ const HEROCLIX_GLOSSARY_RULES: Array<[RegExp, string]> = [
   [/\bSTOP\./g, 'STOP (detén el giro del dial).'],
   [/\bSAFEGUARD:/g, 'SAFEGUARD (Inmune a):'],
   [/\bPROTECTED:/g, 'PROTECTED (Protegido contra):'],
+  [/\bAUTONOMOUS\b/g, 'AUTONOMOUS (no cuenta para tu total de acciones)'],
+  [/\bPASSENGER:(\d+)/g, 'PASSENGER:$1 (puede transportar hasta $1 aliado(s))'],
+  [/\bIMPROVED MOVEMENT:/gi, 'Movimiento Mejorado:'],
+  [/\bIMPROVED TARGETING:/gi, 'Puntería Mejorada:'],
+
+  // Timing phrases
   [/\bAt the beginning of your turn,/gi, 'Al inicio de tu turno,'],
+  [/\bAt the beginning of the game,/gi, 'Al inicio de la partida,'],
+  [/\bAt the end of your turn,/gi, 'Al final de tu turno,'],
   [/\bOnce per turn,/gi, 'Una vez por turno,'],
   [/\bOnce per game,/gi, 'Una vez por partida,'],
   [/\buntil your next turn/gi, 'hasta tu próximo turno'],
+  [/\bfor the rest of the game/gi, 'por el resto de la partida'],
+  [/\bfor this action/gi, 'durante esta acción'],
   [/\bthis turn/gi, 'este turno'],
   [/\bafter resolutions/gi, 'después de resolver la acción'],
+  [/\bWhen this click is revealed,/gi, 'Cuando este clic se revela,'],
+  [/\bthis click is revealed/gi, 'este clic se revela'],
+  [/\bWhen this character hits/gi, 'Cuando este personaje golpea'],
+  [/\bWhen this character would be hit/gi, 'Cuando este personaje vaya a ser golpeado'],
+  [/\bWhen this character takes damage/gi, 'Cuando este personaje recibe daño'],
+  [/\bWhen this character is KO'd/gi, 'Cuando este personaje queda KO'],
+  [/\bWhen this character uses\b/gi, 'Cuando este personaje usa'],
+  [/\bWhen an adjacent friendly character/gi, 'Cuando un personaje aliado adyacente'],
+
+  // Line of fire & range
+  [/\bMinimum range value (\d+)\.?/gi, 'Rango mínimo $1.'],
   [/\band line of fire/gi, 'y línea de visión'],
+  [/\bwithin range and line of fire/gi, 'dentro de alcance y línea de visión'],
   [/\bline of fire/gi, 'línea de visión'],
   [/\blines of fire/gi, 'líneas de visión'],
+  [/\bwithin (\d+) squares?/gi, 'dentro de $1 casillas'],
+  [/\bup to (\d+) squares?/gi, 'hasta $1 casillas'],
+  [/\bsquares?\b/gi, 'casillas'],
+
+  // Characters
   [/\ban adjacent friendly character\b/gi, 'un personaje aliado adyacente'],
   [/\badjacent friendly characters\b/gi, 'personajes aliados adyacentes'],
   [/\ba friendly character\b/gi, 'un personaje aliado'],
+  [/\ball friendly characters\b/gi, 'todos los personajes aliados'],
   [/\bfriendly characters\b/gi, 'personajes aliados'],
   [/\ban adjacent opposing character\b/gi, 'un personaje rival adyacente'],
   [/\badjacent opposing characters\b/gi, 'personajes rivales adyacentes'],
@@ -45,20 +67,29 @@ const HEROCLIX_GLOSSARY_RULES: Array<[RegExp, string]> = [
   [/\bthat character\b/gi, 'ese personaje'],
   [/\btarget character\b/gi, 'personaje objetivo'],
   [/\bthis character\b/gi, 'este personaje'],
-  [/\bthis click is revealed/gi, 'este clic se revela'],
-  [/\bIt can't use\b/gi, 'No puede usar'],
-  [/\bIt cannot use\b/gi, 'No puede usar'],
+  [/\beach hit character\b/gi, 'cada personaje golpeado'],
+  [/\bhit characters\b/gi, 'los personajes golpeados'],
+
+  // Damage & tokens
   [/\bHit characters are dealt (\d+) penetrating damage/gi, 'Los personajes golpeados reciben $1 de daño penetrante'],
   [/\bHit characters are dealt (\d+) damage/gi, 'Los personajes golpeados reciben $1 de daño'],
+  [/\binstead of normal damage/gi, 'en lugar de daño normal'],
   [/\band given an action token/gi, 'y reciben 1 ficha de acción'],
+  [/\bremove an action token from\b/gi, 'retira 1 ficha de acción de'],
+  [/\bgive (.+?) an action token\b/gi, 'coloca 1 ficha de acción a $1'],
   [/\bpenetrating damage/gi, 'daño penetrante'],
   [/\bunavoidable damage/gi, 'daño inevitable'],
   [/\bnormal damage/gi, 'daño normal'],
   [/\ban action token\b/gi, 'una ficha de acción'],
   [/\baction tokens?\b/gi, 'ficha(s) de acción'],
-  [/\bwithin (\d+) squares?/gi, 'dentro de $1 casillas'],
-  [/\bup to (\d+) squares?/gi, 'hasta $1 casillas'],
-  [/\bsquares?\b/gi, 'casillas'],
+  [/\bdeal (\d+) penetrating damage/gi, 'inflige $1 de daño penetrante'],
+  [/\bdeal (\d+) unavoidable damage/gi, 'inflige $1 de daño inevitable'],
+  [/\bdeal (\d+) damage/gi, 'inflige $1 de daño'],
+  [/\breduce damage taken by (\d+)/gi, 'reduce el daño recibido en $1'],
+  [/\bheal (\d+) clicks?/gi, 'cura $1 clic(s)'],
+  [/\bclicks?\b/gi, 'clic(s)'],
+
+  // Combat & modifiers
   [/\bmodify attack\b/gi, 'modifica el Ataque'],
   [/\bmodify defense\b/gi, 'modifica la Defensa'],
   [/\bmodify damage\b/gi, 'modifica el Daño'],
@@ -67,56 +98,38 @@ const HEROCLIX_GLOSSARY_RULES: Array<[RegExp, string]> = [
   [/\bcombat values?\b/gi, 'valor(es) de combate'],
   [/\bmake a close attack\b/gi, 'realiza un ataque cuerpo a cuerpo'],
   [/\bmake a range attack\b/gi, 'realiza un ataque a distancia'],
+  [/\bmake an attack\b/gi, 'realiza un ataque'],
   [/\btargeting\b/gi, 'eligiendo como objetivo a'],
   [/\bclose attack/gi, 'ataque cuerpo a cuerpo'],
   [/\brange attack/gi, 'ataque a distancia'],
+  [/\battack roll/gi, 'tirada de ataque'],
+  [/\bbreak away roll/gi, 'tirada de separación (Break Away)'],
   [/\broll a d6/gi, 'lanza 1d6'],
-  [/\bheal (\d+) clicks?/gi, 'cura $1 clic(s)'],
-  [/\bdeal (\d+) damage/gi, 'inflige $1 de daño'],
-  [/\breduce damage taken by (\d+)/gi, 'reduce el daño recibido en $1'],
-  [/\bcan use\b/gi, 'puede usar'],
+  [/\bOn a 5-6,/gi, 'Con 5 o 6,'],
+  [/\bOn a 4-6,/gi, 'Con 4, 5 o 6,'],
+  [/\byou may\b/gi, 'puedes'],
+  [/\bIt can't use\b/gi, 'No puede usar'],
+  [/\bIt cannot use\b/gi, 'No puede usar'],
   [/\bcan't use\b/gi, 'no puede usar'],
   [/\bcannot use\b/gi, 'no puede usar'],
+  [/\bcan use\b/gi, 'puede usar'],
+  [/\bcan't be targeted\b/gi, 'no puede ser elegido como objetivo'],
+  [/\bcannot be targeted\b/gi, 'no puede ser elegido como objetivo'],
   [/\bstandard power\b/gi, 'poder estándar'],
   [/\bspecial power\b/gi, 'poder especial'],
+  [/\bteam ability\b/gi, 'habilidad de equipo (Team Ability)'],
   [/\bhindering terrain\b/gi, 'terreno difícil (Hindering)'],
   [/\bblocking terrain\b/gi, 'terreno bloqueante'],
   [/\belevated terrain\b/gi, 'terreno elevado'],
   [/\bknocked back\b/gi, 'empujado (Knockback)'],
   [/\bkeyword\b/gi, 'keyword'],
   [/\bChoose\b/g, 'Elige'],
+  [/\bchoose\b/g, 'elige'],
   [/\bWhen\b/g, 'Cuando'],
   [/\bIf\b/g, 'Si'],
   [/\bor\b/g, 'o'],
   [/\band\b/g, 'y'],
 ];
-
-function hashText(text: string): string {
-  return crypto.createHash('sha256').update(text.trim()).digest('hex');
-}
-
-function readLocalCache(): Record<string, string> {
-  try {
-    if (fs.existsSync(LOCAL_CACHE_PATH)) {
-      return JSON.parse(fs.readFileSync(LOCAL_CACHE_PATH, 'utf-8'));
-    }
-  } catch {
-    // ignore
-  }
-  return {};
-}
-
-function writeLocalCache(key: string, value: string): void {
-  try {
-    const dir = path.dirname(LOCAL_CACHE_PATH);
-    if (!fs.existsSync(dir)) fs.mkdirSync(dir, { recursive: true });
-    const current = readLocalCache();
-    current[key] = value;
-    fs.writeFileSync(LOCAL_CACHE_PATH, JSON.stringify(current, null, 2), 'utf-8');
-  } catch {
-    // non-fatal on read-only serverless fs
-  }
-}
 
 export function detectPacTerms(text: string): string[] {
   const matches: string[] = [];
@@ -131,6 +144,7 @@ export function detectPacTerms(text: string): string[] {
 
 export function translateWithGlossary(text: string): string {
   let out = text.trim();
+  if (!out) return '';
 
   // Replace standard PAC names with clear Spanish (preserving English in parentheses)
   for (const power of PAC_POWERS) {
@@ -146,139 +160,29 @@ export function translateWithGlossary(text: string): string {
   return out;
 }
 
-async function translateWithGemini(text: string, contextType: string): Promise<string | null> {
-  const apiKey = process.env.GEMINI_API_KEY;
-  if (!apiKey) return null;
-
-  const model = process.env.GEMINI_MODEL || 'gemini-2.0-flash';
-  const endpoint = `https://generativelanguage.googleapis.com/v1beta/models/${model}:generateContent?key=${encodeURIComponent(
-    apiKey
-  )}`;
-
-  const systemPrompt = [
-    'Eres un juez experto y traductor oficial de HeroClix al español (Latinoamérica / neutro).',
-    'Traduce la siguiente habilidad o regla de HeroClix manteniendo precisión estricta de reglas de juego.',
-    'Reglas de glosario obligatorias:',
-    '- Conserva las etiquetas de acción en mayúsculas con aclaración si ayuda: FREE, POWER, MOVE, CLOSE, RANGE, STOP, SAFEGUARD, PROTECTED.',
-    '- square -> casilla | line of fire -> línea de visión | action token -> ficha de acción | click -> clic | penetrating damage -> daño penetrante | unavoidable damage -> daño inevitable | hindering terrain -> terreno difícil | blocking terrain -> terreno bloqueante | elevated terrain -> terreno elevado.',
-    '- Para poderes estándar de la PAC (Charge, Running Shot, Outwit, Perplex, Probability Control, Super Senses, Impervious, Invincible, etc.), escribe el nombre en español y entre paréntesis el nombre original en inglés la primera vez si ayuda a la claridad en torneo.',
-    '- Responde SOLO con la traducción final en español, sin explicaciones extra ni comillas.',
-  ].join('\n');
-
-  try {
-    const res = await fetch(endpoint, {
-      method: 'POST',
-      headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify({
-        contents: [
-          {
-            role: 'user',
-            parts: [{ text: `${systemPrompt}\n\nTipo: ${contextType}\nTexto original:\n${text}` }],
-          },
-        ],
-        generationConfig: {
-          temperature: 0.15,
-          maxOutputTokens: 600,
-        },
-      }),
-    });
-
-    if (!res.ok) return null;
-    const json = await res.json();
-    const candidate = json?.candidates?.[0]?.content?.parts?.[0]?.text;
-    if (typeof candidate === 'string' && candidate.trim().length > 0) {
-      return candidate.trim();
-    }
-    return null;
-  } catch {
-    return null;
+export function translateHeroClixOffline(text: string): TranslationResult {
+  const clean = text.trim();
+  const glossaryMatches = detectPacTerms(clean);
+  if (!clean) {
+    return {
+      original: clean,
+      translated: '',
+      provider: 'glossary-offline',
+      glossaryMatches: [],
+    };
   }
+
+  return {
+    original: clean,
+    translated: translateWithGlossary(clean),
+    provider: 'glossary-offline',
+    glossaryMatches,
+  };
 }
 
 export async function translateHeroClixText(
   text: string,
-  contextType: 'trait' | 'special_power' | 'rule' | 'ability' = 'ability'
+  _contextType: 'trait' | 'special_power' | 'rule' | 'ability' = 'ability'
 ): Promise<TranslationResult> {
-  const clean = text.trim();
-  const glossaryMatches = detectPacTerms(clean);
-  if (!clean) {
-    return { original: clean, translated: '', provider: 'glossary-local', glossaryMatches: [] };
-  }
-
-  const hash = hashText(clean);
-
-  // 1. Check in-memory cache
-  if (memoryCache.has(hash)) {
-    return {
-      original: clean,
-      translated: memoryCache.get(hash)!,
-      provider: 'cache',
-      glossaryMatches,
-    };
-  }
-
-  // 2. Check Supabase translations_cache
-  const sb = getSupabaseClient();
-  if (sb) {
-    const { data } = await sb
-      .from('translations_cache')
-      .select('translated_text')
-      .eq('text_hash', hash)
-      .maybeSingle();
-    if (data?.translated_text) {
-      memoryCache.set(hash, data.translated_text);
-      return {
-        original: clean,
-        translated: data.translated_text,
-        provider: 'cache',
-        glossaryMatches,
-      };
-    }
-  }
-
-  // 3. Check local disk cache
-  const localCache = readLocalCache();
-  if (localCache[hash]) {
-    memoryCache.set(hash, localCache[hash]);
-    return {
-      original: clean,
-      translated: localCache[hash],
-      provider: 'cache',
-      glossaryMatches,
-    };
-  }
-
-  // 4. Try Gemini AI with HeroClix glossary prompt
-  const aiTranslated = await translateWithGemini(clean, contextType);
-  if (aiTranslated) {
-    memoryCache.set(hash, aiTranslated);
-    writeLocalCache(hash, aiTranslated);
-
-    const sbAdmin = getSupabaseAdminClient();
-    if (sbAdmin) {
-      await sbAdmin.from('translations_cache').upsert({
-        text_hash: hash,
-        source_text: clean,
-        translated_text: aiTranslated,
-        context_type: contextType,
-        provider: 'gemini',
-      });
-    }
-
-    return {
-      original: clean,
-      translated: aiTranslated,
-      provider: 'gemini',
-      glossaryMatches,
-    };
-  }
-
-  // 5. Fallback: deterministic HeroClix glossary translator (works offline & without API key)
-  const localTranslated = translateWithGlossary(clean);
-  return {
-    original: clean,
-    translated: localTranslated,
-    provider: 'glossary-local',
-    glossaryMatches,
-  };
+  return translateHeroClixOffline(text);
 }

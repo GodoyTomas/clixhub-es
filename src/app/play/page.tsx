@@ -1,10 +1,7 @@
 import React from 'react';
-import { getAllUnits } from '@/lib/repository';
+import { SEED_UNITS } from '@/data/seed-units';
 import { MatchCompanion } from '@/components/MatchCompanion';
 
-export const dynamic = 'force-dynamic';
-
-export default async function PlayPage() {
-  const units = await getAllUnits();
-  return <MatchCompanion units={units} />;
+export default function PlayPage() {
+  return <MatchCompanion units={SEED_UNITS} />;
 }

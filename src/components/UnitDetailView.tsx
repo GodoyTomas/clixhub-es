@@ -8,7 +8,6 @@ import {
   Briefcase,
   Crosshair,
   Languages,
-  Loader2,
   Plus,
   Shield,
   Sparkles,
@@ -17,6 +16,7 @@ import {
 } from 'lucide-react';
 import { TEAM_ABILITIES } from '@/data/rules-data';
 import { useApp } from '@/context/AppContext';
+import { translateHeroClixOffline } from '@/lib/translator';
 import { Unit } from '@/types/heroclix';
 import { FigurePhoto } from './FigurePhoto';
 import { InteractiveDial } from './InteractiveDial';
@@ -51,34 +51,17 @@ export function UnitDetailView({ unit }: UnitDetailViewProps) {
   const isFav = favoriteUnitIds.includes(unit.id);
   const isComparing = compareUnitIds.includes(unit.id);
 
-  // Live translation overrides (from /api/translate)
+  // Offline HeroClix glossary translation trigger
   const [liveTranslations, setLiveTranslations] = useState<
     Record<string, { text: string; provider: string }>
   >({});
-  const [translatingId, setTranslatingId] = useState<string | null>(null);
 
-  const handleTranslateAbility = async (
-    key: string,
-    englishText: string,
-    contextType: 'trait' | 'special_power'
-  ) => {
-    setTranslatingId(key);
-    try {
-      const res = await fetch('/api/translate', {
-        method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({ text: englishText, contextType }),
-      });
-      if (res.ok) {
-        const data = await res.json();
-        setLiveTranslations((prev) => ({
-          ...prev,
-          [key]: { text: data.translated, provider: data.provider },
-        }));
-      }
-    } finally {
-      setTranslatingId(null);
-    }
+  const handleTranslateAbility = (key: string, englishText: string) => {
+    const res = translateHeroClixOffline(englishText);
+    setLiveTranslations((prev) => ({
+      ...prev,
+      [key]: { text: res.translated, provider: 'glosario offline' },
+    }));
   };
 
   const resolvedTeamAbilities = unit.team_abilities
@@ -326,18 +309,11 @@ export function UnitDetailView({ unit }: UnitDetailViewProps) {
                         </h3>
                         <button
                           type="button"
-                          disabled={translatingId === trait.id}
-                          onClick={() =>
-                            handleTranslateAbility(trait.id, trait.description_en, 'trait')
-                          }
+                          onClick={() => handleTranslateAbility(trait.id, trait.description_en)}
                           className="inline-flex items-center gap-1 text-[11px] font-semibold px-2.5 py-1 rounded-lg bg-surface-800 hover:bg-surface-700 text-sky-300 border border-surface-700 transition"
                         >
-                          {translatingId === trait.id ? (
-                            <Loader2 className="w-3 h-3 animate-spin" />
-                          ) : (
-                            <Languages className="w-3 h-3" />
-                          )}
-                          Traducir IA/Glosario
+                          <Languages className="w-3 h-3" />
+                          Glosario ES
                         </button>
                       </div>
 
@@ -392,18 +368,11 @@ export function UnitDetailView({ unit }: UnitDetailViewProps) {
                         </div>
                         <button
                           type="button"
-                          disabled={translatingId === sp.id}
-                          onClick={() =>
-                            handleTranslateAbility(sp.id, sp.description_en, 'special_power')
-                          }
+                          onClick={() => handleTranslateAbility(sp.id, sp.description_en)}
                           className="inline-flex items-center gap-1 text-[11px] font-semibold px-2.5 py-1 rounded-lg bg-surface-800 hover:bg-surface-700 text-sky-300 border border-surface-700 transition"
                         >
-                          {translatingId === sp.id ? (
-                            <Loader2 className="w-3 h-3 animate-spin" />
-                          ) : (
-                            <Languages className="w-3 h-3" />
-                          )}
-                          Traducir IA/Glosario
+                          <Languages className="w-3 h-3" />
+                          Glosario ES
                         </button>
                       </div>
 

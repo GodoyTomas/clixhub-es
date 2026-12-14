@@ -22,6 +22,7 @@ import {
   X,
 } from 'lucide-react';
 import { useApp } from '@/context/AppContext';
+import { isNativeMobileRuntime } from '@/lib/catalog-client';
 import { LanguageMode } from '@/types/heroclix';
 
 interface BeforeInstallPromptEvent extends Event {
@@ -69,6 +70,7 @@ export function AppShell({ children }: { children: React.ReactNode }) {
     setQrUrl(window.location.origin);
 
     const standalone =
+      isNativeMobileRuntime() ||
       window.matchMedia?.('(display-mode: standalone)').matches ||
       Boolean((window.navigator as Navigator & { standalone?: boolean }).standalone);
     setIsStandalone(standalone);
@@ -223,7 +225,7 @@ export function AppShell({ children }: { children: React.ReactNode }) {
             {NAV_ITEMS.map(({ href, label, icon: Icon }) => {
               const active =
                 href === '/'
-                  ? pathname === '/' || pathname.startsWith('/units/') || pathname.startsWith('/compare')
+                  ? pathname === '/' || pathname.startsWith('/unit') || pathname.startsWith('/compare')
                   : pathname.startsWith(href);
               return (
                 <Link

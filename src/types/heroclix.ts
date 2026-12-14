@@ -238,5 +238,5 @@ export interface SyncStatusInfo {
   lastUnitsSync: string;
   totalExpansions: number;
   totalUnits: number;
-  translatorMode: 'gemini+cache' | 'glossary-local';
+  translatorMode: 'glossary-offline';
 }

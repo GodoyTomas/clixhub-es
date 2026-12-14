@@ -2,7 +2,7 @@
 
 > **Autor:** Tomas Godoy · **Licencia:** Todos los derechos reservados (`All Rights Reserved`)
 
-Aplicación web progresiva (**PWA**) rápida e instalable en **Android, iOS y PC** para jugar **HeroClix** en español: catálogo completo de 339 expansiones con fotos reales de las miniaturas, dial interactivo con freno automático en `STOP`, lanzador de dados HeroClix, asistente de partida en modo mesa, Mi Maletín, comparador lado a lado, armador de equipos con modo torneo offline, traductor híbrido y reglamento PAC actualizable.
+Aplicación multiplataforma (**APK Android 100% independiente con Capacitor** + **PWA** para PC y celular) para jugar **HeroClix** en español: catálogo completo de 339 expansiones con fotos reales de las miniaturas, dial interactivo con freno automático en `STOP`, lanzador de dados HeroClix, asistente de partida en modo mesa, Mi Maletín, comparador lado a lado, armador de equipos con modo torneo offline, traductor con glosario HeroClix 100% offline y reglamento PAC actualizable.
 
 ---
 
@@ -30,22 +30,22 @@ Aplicación web progresiva (**PWA**) rápida e instalable en **Android, iOS y PC
   - **Control real de acciones y *Clearing***: contador de acciones por turno con detección automática de *Leadership* (`+1`) y limpieza de fichas únicamente a figuras que descansaron.
   - **Reloj de ronda de 50 min** con alertas sonoras/vibración (a los 5 min y al finalizar), **Pantalla Fija** (*Screen Wake Lock*), **Tracker de KOs del rival** y modal de **PAC Rápida**.
 - **Reglamento y PAC Interactiva (`/rules`)**: los 48 poderes estándar en español/inglés, Reglamento Comprensivo indexado y Team Abilities.
-- **Traductor híbrido especializado (`/translate` y `/api/translate`)**:
-  - **Capa 1 (Glosario HeroClix offline)**: diccionario fijo de los 48 poderes PAC y terminología de mesa (*casillas*, *línea de visión*, *fichas de acción*, *daño penetrante*).
-  - **Capa 2 (Gemini API + Caché)**: traducción contextual para *Traits* y *Special Powers* cacheada en disco o PostgreSQL (`translations_cache`).
-- **PWA Profesional, Backup y Celular**:
-  - Íconos PNG HD (`192×192`, `512×512`, `maskable`, `apple-touch-icon`), página `/offline`, banner inteligente de instalación (Android e iOS) e indicador de conexión.
-  - **Ajustes (⚙️)**: Exportar / Restaurar respaldo completo en `.json` y **Código QR** para abrirla directo desde el celular.
+- **Traductor Glosario HeroClix 100% Offline (`/translate`)**: diccionario integrado sin APIs externas con los 48 poderes PAC y la terminología oficial de mesa (*casillas*, *línea de visión*, *fichas de acción*, *daño penetrante*, *terreno difícil/bloqueante/elevado*), funciona instantáneamente incluso sin señal.
+- **APK Android Independiente (Capacitor) + PWA**:
+  - Empaquetada como archivo **`ClixHub-ES.apk`** instalable en cualquier Android sin necesitar servidor propio (usa `CapacitorHttp` nativo para consultar el catálogo de `hcunits.net` sin CORS y funciona offline con tus equipos y PAC).
+  - Workflow automático `.github/workflows/build-apk.yml` que genera el `.apk` descargable en GitHub Actions.
+  - Íconos PNG HD (`192×192`, `512×512`, `maskable`, `apple-touch-icon`), página `/offline`, banner inteligente de instalación e indicador de conexión.
+  - **Ajustes (⚙️)**: Exportar / Restaurar respaldo completo en `.json` y **Código QR** para abrirla en red local.
 - **Automatización y CI**: sincronizador semanal (`scripts/sync/` + `.github/workflows/sync.yml`), tests unitarios (`npm test`) y CI automático (`.github/workflows/ci.yml`).
 
 ---
 
 ## Stack Tecnológico
 
-- **Frontend / PWA:** Next.js 14 (App Router), React 18, TypeScript, Tailwind CSS, Service Worker + `manifest.json`
+- **Frontend / Mobile APK:** Next.js 14 (App Router + Static Export), Capacitor 6 Android (`CapacitorHttp`), React 18, TypeScript, Tailwind CSS
 - **Backend & Base de Datos (opcional):** Next.js Route Handlers + Supabase (PostgreSQL + índices GIN/trigram & Storage)
-- **Traducción:** Motor híbrido (Glosario HeroClix + Google Gemini API con caché persistente)
-- **Calidad y Automatización:** `tsx --test`, TypeScript strict, GitHub Actions CI & Sync
+- **Traducción:** Motor determinista 100% offline con Glosario HeroClix (48 poderes PAC + reglas oficiales)
+- **Calidad y Automatización:** `tsx --test`, TypeScript strict, GitHub Actions CI, Sync & APK Build
 
 ---
 
@@ -63,17 +63,17 @@ npm run dev
 ### Comandos útiles
 
 ```bash
-npm run dev        # Servidor de desarrollo
-npm run typecheck  # Validación TypeScript
-npm test           # Tests unitarios (PAC, STOP, Clearing, Theme Team, compartir, glosario)
-npm run build      # Compilación de producción
-npm run start      # Servidor de producción
-npm run sync:all   # Sincronización manual de reglas y catálogo
+npm run dev          # Servidor de desarrollo web
+npm run typecheck    # Validación TypeScript
+npm test             # Tests unitarios (PAC, STOP, Clearing, Theme Team, compartir, glosario)
+npm run build        # Compilación web de producción
+npm run apk          # Genera dist-apk/ClixHub-ES.apk listo para pasar por WhatsApp e instalar en Android
+npm run sync:all     # Sincronización manual de reglas y catálogo
 ```
 
 ### Variables de Entorno (opcionales)
 
-La app funciona 100% sin configurar variables. Si querés conectar tu propia instancia de **Supabase** y **Gemini API**, copiá `.env.example` a `.env.local` y ejecutá `supabase/schema.sql` en el SQL Editor de Supabase.
+La app funciona 100% independiente sin configurar variables. Si deseás conectar opcionalmente una base de datos **Supabase**, copiá `.env.example` a `.env.local` y ejecutá `supabase/schema.sql` en el SQL Editor de Supabase.
 
 ---
 

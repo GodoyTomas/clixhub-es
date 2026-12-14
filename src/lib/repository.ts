@@ -355,7 +355,7 @@ export async function getSyncStatus(preloaded?: {
     preloaded?.units ? Promise.resolve(preloaded.units) : getAllUnits(),
   ]);
   const mode = isSupabaseConfigured() ? 'supabase' : 'local';
-  const translatorMode = process.env.GEMINI_API_KEY ? 'gemini+cache' : 'glossary-local';
+  const translatorMode = 'glossary-offline' as const;
 
   let lastRulesSync = RULES_UPDATED_AT;
   let lastUnitsSync = units[0]?.updated_at ?? RULES_UPDATED_AT;

@@ -1,3 +1,4 @@
+import { buildFigureFallbackDataUri } from '@/lib/hcunits-normalize';
 import { FormatLegality, SavedTeam, TeamMember } from '@/types/heroclix';
 
 interface CompactSharedTeam {
@@ -72,7 +73,7 @@ export function decodeSharedTeam(code: string): Omit<SavedTeam, 'id' | 'createdA
       unitCode: String(m.c || m.u),
       name: String(m.n || 'Unidad'),
       expansionCode: String(m.e || ''),
-      imageUrl: `/api/figure-image/${encodeURIComponent(String(m.u))}`,
+      imageUrl: buildFigureFallbackDataUri(String(m.n || 'Unidad'), String(m.c || m.u)),
       selectedPoints: Math.max(1, Number(m.s) || 50),
       startingClick: Math.max(1, Number(m.k) || 1),
       keywords: Array.isArray(m.kw) ? m.kw.map(String) : [],

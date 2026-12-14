@@ -3,6 +3,7 @@
 import React, { useEffect, useState } from 'react';
 import { Camera, Maximize2, RotateCcw, Upload, X } from 'lucide-react';
 import { useApp } from '@/context/AppContext';
+import { buildFigureFallbackDataUri } from '@/lib/hcunits-normalize';
 import { Unit } from '@/types/heroclix';
 
 interface FigurePhotoProps {
@@ -16,20 +17,20 @@ export function FigurePhoto({ unit, editable = false, className = '' }: FigurePh
   const [lightboxOpen, setLightboxOpen] = useState(false);
   const [editorOpen, setEditorOpen] = useState(false);
   const [urlInput, setUrlInput] = useState('');
+  const fallbackUri = buildFigureFallbackDataUri(unit.name, unit.unit_code);
   const [imgSrc, setImgSrc] = useState<string>(
-    customPhotos[unit.id] || unit.image_url || `/api/figure-image/${unit.id}`
+    customPhotos[unit.id] || unit.image_url || fallbackUri
   );
 
   useEffect(() => {
-    setImgSrc(customPhotos[unit.id] || unit.image_url || `/api/figure-image/${unit.id}`);
-  }, [customPhotos, unit.id, unit.image_url]);
+    setImgSrc(customPhotos[unit.id] || unit.image_url || fallbackUri);
+  }, [customPhotos, unit.id, unit.image_url, fallbackUri]);
 
   const customSrc = customPhotos[unit.id];
 
   const handleImgError = () => {
-    const proxyUrl = `/api/figure-image/${unit.id}`;
-    if (imgSrc !== proxyUrl) {
-      setImgSrc(proxyUrl);
+    if (imgSrc !== fallbackUri) {
+      setImgSrc(fallbackUri);
     }
   };
 

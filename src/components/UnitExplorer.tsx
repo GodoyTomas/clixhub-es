@@ -18,6 +18,13 @@ import {
 import { PAC_BY_ID, PAC_POWERS, POWER_COLOR_STYLES } from '@/data/pac-powers';
 import { DEFAULT_EXPLORER_STATE, useApp } from '@/context/AppContext';
 import {
+  clientFetchExpansions,
+  clientFetchFeaturedUnits,
+  clientFetchUnitsByExpansion,
+  clientSearchGlobalUnits,
+} from '@/lib/catalog-client';
+import { buildFigureFallbackDataUri } from '@/lib/hcunits-normalize';
+import {
   Expansion,
   FormatLegality,
   SyncStatusInfo,
@@ -85,8 +92,23 @@ export function UnitExplorer({ initialUnits, expansions, syncStatus }: UnitExplo
 
   const [loadingExpansion, setLoadingExpansion] = useState(false);
   const [searchingGlobal, setSearchingGlobal] = useState(false);
+  const [liveExpansions, setLiveExpansions] = useState<Expansion[]>(expansions);
+  const [featuredUnits, setFeaturedUnits] = useState<Unit[]>(initialUnits);
 
-  const units = cachedUnits ?? initialUnits;
+  useEffect(() => {
+    let cancelled = false;
+    clientFetchExpansions().then((sets) => {
+      if (!cancelled && sets.length > 0) setLiveExpansions(sets);
+    });
+    clientFetchFeaturedUnits().then((list) => {
+      if (!cancelled && list.length > 0) setFeaturedUnits(list);
+    });
+    return () => {
+      cancelled = true;
+    };
+  }, []);
+
+  const units = cachedUnits ?? featuredUnits;
 
   const setQuery = (val: string) =>
     setExplorerState((prev) => ({ ...prev, query: val, scrollY: 0 }));
@@ -163,13 +185,12 @@ export function UnitExplorer({ initialUnits, expansions, syncStatus }: UnitExplo
       let cancelled = false;
       setSearchingGlobal(false);
       setLoadingExpansion(true);
-      fetch(`/api/units?expansion=${encodeURIComponent(selectedExpansion)}`)
-        .then((res) => (res.ok ? res.json() : null))
-        .then((data) => {
-          if (!cancelled && data && Array.isArray(data.units)) {
+      clientFetchUnitsByExpansion(selectedExpansion)
+        .then((list) => {
+          if (!cancelled && Array.isArray(list)) {
             setExplorerState((prev) => ({
               ...prev,
-              cachedUnits: data.units,
+              cachedUnits: list,
               cachedKey: currentKey,
               globalSearchActive: false,
               visibleCount: PAGE_SIZE,
@@ -190,12 +211,9 @@ export function UnitExplorer({ initialUnits, expansions, syncStatus }: UnitExplo
       const controller = new AbortController();
       const timer = setTimeout(() => {
         setSearchingGlobal(true);
-        fetch(`/api/units?q=${encodeURIComponent(trimmed)}&scope=all`, {
-          signal: controller.signal,
-        })
-          .then((res) => (res.ok ? res.json() : null))
+        clientSearchGlobalUnits({ q: trimmed }, controller.signal)
           .then((data) => {
-            if (!cancelled && data && Array.isArray(data.units)) {
+            if (!cancelled && Array.isArray(data.units)) {
               setExplorerState((prev) => ({
                 ...prev,
                 cachedUnits: data.units,
@@ -340,7 +358,7 @@ export function UnitExplorer({ initialUnits, expansions, syncStatus }: UnitExplo
               Catálogo Completo · Fotos Reales de Miniaturas · Traducción al Español
             </div>
             <h1 className="text-2xl sm:text-3xl font-black tracking-tight text-white">
-              Todas las unidades de HeroClix ({expansions.length} expansiones)
+              Todas las unidades de HeroClix ({liveExpansions.length} expansiones)
             </h1>
             <p className="text-sm text-slate-400 max-w-2xl">
               Elegí cualquier expansión histórica o reciente para ver la foto real de cada figura,
@@ -351,7 +369,7 @@ export function UnitExplorer({ initialUnits, expansions, syncStatus }: UnitExplo
           <div className="flex flex-wrap items-center gap-2 text-xs">
             <span className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-xl bg-surface-950/80 border border-surface-700 text-slate-300">
               <Database className="w-3.5 h-3.5 text-sky-400" />
-              <strong>{expansions.length}</strong> sets disponibles
+              <strong>{liveExpansions.length}</strong> sets disponibles
             </span>
             <Link
               href="/rules"
@@ -392,8 +410,8 @@ export function UnitExplorer({ initialUnits, expansions, syncStatus }: UnitExplo
               className="w-full py-3 px-3 rounded-xl bg-surface-950 border border-surface-700 text-sm text-white focus:outline-none focus:border-sky-400"
               aria-label="Seleccionar expansión"
             >
-              <option value="all">Destacadas recientes (5 sets · {initialUnits.length} figuras)</option>
-              {expansions.map((exp) => (
+              <option value="all">Destacadas recientes (5 sets · {featuredUnits.length} figuras)</option>
+              {liveExpansions.map((exp) => (
                 <option key={exp.id} value={exp.id}>
                   [{exp.code}] {exp.name} ({exp.unit_count})
                 </option>
@@ -560,7 +578,7 @@ export function UnitExplorer({ initialUnits, expansions, syncStatus }: UnitExplo
             <span className="inline-flex items-center gap-1.5 text-sky-300 font-semibold">
               <Loader2 className="w-3.5 h-3.5 animate-spin" />
               {searchingGlobal
-                ? `Buscando todas las coincidencias en las ${expansions.length} expansiones...`
+                ? `Buscando todas las coincidencias en las ${liveExpansions.length} expansiones...`
                 : 'Cargando figuras reales de la expansión...'}
             </span>
           ) : (
@@ -568,7 +586,7 @@ export function UnitExplorer({ initialUnits, expansions, syncStatus }: UnitExplo
               Mostrando <strong className="text-white">{visibleUnits.length}</strong> de{' '}
               <strong className="text-white">{filteredUnits.length}</strong>{' '}
               {globalSearchActive
-                ? `coincidencias en todas las ${expansions.length} expansiones`
+                ? `coincidencias en todas las ${liveExpansions.length} expansiones`
                 : 'unidades'}
             </span>
           )}
@@ -637,7 +655,7 @@ export function UnitExplorer({ initialUnits, expansions, syncStatus }: UnitExplo
                   className="group bg-surface-900 border border-surface-700/80 hover:border-sky-500/60 rounded-2xl overflow-hidden flex flex-col transition shadow-lg shadow-black/25"
                 >
                   <Link
-                    href={`/units/${unit.id}`}
+                    href={`/unit?id=${encodeURIComponent(unit.id)}`}
                     onClick={rememberScroll}
                     className="relative flex items-center justify-center h-56 bg-[radial-gradient(circle_at_50%_45%,#1e293b_0%,#0e1420_65%,#090b10_100%)] p-3 overflow-hidden"
                   >
@@ -651,7 +669,7 @@ export function UnitExplorer({ initialUnits, expansions, syncStatus }: UnitExplo
                         const target = e.currentTarget;
                         if (!target.dataset.fallback) {
                           target.dataset.fallback = '1';
-                          target.src = `/api/figure-image/${unit.id}`;
+                          target.src = buildFigureFallbackDataUri(unit.name, unit.unit_code);
                         }
                       }}
                       className="relative z-10 max-h-48 w-auto object-contain drop-shadow-[0_12px_18px_rgba(0,0,0,0.8)] transition duration-300 group-hover:scale-110"
@@ -679,7 +697,7 @@ export function UnitExplorer({ initialUnits, expansions, syncStatus }: UnitExplo
                         </span>
                       </div>
                       <Link
-                        href={`/units/${unit.id}`}
+                        href={`/unit?id=${encodeURIComponent(unit.id)}`}
                         onClick={rememberScroll}
                         className="block font-black text-base text-white group-hover:text-sky-300 transition truncate"
                       >
@@ -770,7 +788,7 @@ export function UnitExplorer({ initialUnits, expansions, syncStatus }: UnitExplo
                     {/* Footer Actions */}
                     <div className="mt-auto pt-2 border-t border-surface-800 flex items-center gap-1.5">
                       <Link
-                        href={`/units/${unit.id}`}
+                        href={`/unit?id=${encodeURIComponent(unit.id)}`}
                         onClick={rememberScroll}
                         className="flex-1 text-center py-2 rounded-xl bg-sky-500/15 hover:bg-sky-500/25 border border-sky-500/40 text-sky-300 text-xs font-bold transition"
                       >

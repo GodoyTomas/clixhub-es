@@ -4,10 +4,13 @@
   "private": true,
   "author": "Tomas Godoy",
   "license": "UNLICENSED",
-  "description": "ClixHub ES — App PWA multiplataforma (celular y PC) para jugar HeroClix en español: 339 expansiones con fotos reales, dial interactivo con freno en STOP, lanzador de dados, Perplex/Outwit en vivo, Mi Maletín, comparador de figuras, Team Builder con modo torneo offline, traductor híbrido y PAC completa.",
+  "description": "ClixHub ES — App multiplataforma (APK Android 100% independiente + PWA celular/PC) para jugar HeroClix en español: 339 expansiones con fotos reales, dial interactivo con freno en STOP, lanzador de dados, Perplex/Outwit en vivo, Mi Maletín, comparador de figuras, Team Builder con modo torneo offline, traductor glosario HeroClix offline y PAC completa.",
   "scripts": {
     "dev": "next dev",
     "build": "next build",
+    "build:mobile": "node scripts/build-mobile.mjs",
+    "cap:sync": "npm run build:mobile && npx cap sync android",
+    "apk": "npm run cap:sync && node scripts/build-apk.mjs",
     "start": "next start",
     "lint": "next lint",
     "typecheck": "tsc --noEmit",
@@ -17,6 +20,8 @@
     "sync:all": "tsx scripts/sync/sync-all.ts"
   },
   "dependencies": {
+    "@capacitor/android": "^6.2.1",
+    "@capacitor/core": "^6.2.1",
     "@supabase/supabase-js": "^2.46.1",
     "lucide-react": "^0.460.0",
     "next": "14.2.35",
@@ -24,6 +29,7 @@
     "react-dom": "^18.3.1"
   },
   "devDependencies": {
+    "@capacitor/cli": "^6.2.1",
     "@types/node": "^20.17.6",
     "@types/react": "^18.3.12",
     "@types/react-dom": "^18.3.1",

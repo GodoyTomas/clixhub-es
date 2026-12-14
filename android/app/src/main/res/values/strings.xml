@@ -1,0 +1,7 @@
+<?xml version='1.0' encoding='utf-8'?>
+<resources>
+    <string name="app_name">ClixHub ES</string>
+    <string name="title_activity_main">ClixHub ES</string>
+    <string name="package_name">com.tomasgodoy.clixhubes</string>
+    <string name="custom_url_scheme">com.tomasgodoy.clixhubes</string>
+</resources>

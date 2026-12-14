@@ -14,6 +14,7 @@ import {
 } from 'lucide-react';
 import { POWER_COLOR_STYLES, SLOT_LABELS_ES } from '@/data/pac-powers';
 import { useApp } from '@/context/AppContext';
+import { clientFetchUnitDetail, clientSearchGlobalUnits } from '@/lib/catalog-client';
 import { PowerSlot, Unit } from '@/types/heroclix';
 
 const SLOTS: PowerSlot[] = ['speed', 'attack', 'defense', 'damage'];
@@ -44,14 +45,7 @@ export function UnitComparator() {
 
     let cancelled = false;
     setLoading(true);
-    Promise.all(
-      missing.map((id) =>
-        fetch(`/api/units/${encodeURIComponent(id)}`)
-          .then((r) => (r.ok ? r.json() : null))
-          .then((d) => (d?.unit ? (d.unit as Unit) : null))
-          .catch(() => null)
-      )
-    )
+    Promise.all(missing.map((id) => clientFetchUnitDetail(id).catch(() => null)))
       .then((results) => {
         if (cancelled) return;
         const map: Record<string, Unit> = {};
@@ -85,12 +79,9 @@ export function UnitComparator() {
     const controller = new AbortController();
     const timer = setTimeout(() => {
       setSearching(true);
-      fetch(`/api/units?q=${encodeURIComponent(trimmed)}&scope=all`, {
-        signal: controller.signal,
-      })
-        .then((r) => (r.ok ? r.json() : null))
+      clientSearchGlobalUnits({ q: trimmed }, controller.signal)
         .then((d) => {
-          if (!cancelled && d && Array.isArray(d.units)) {
+          if (!cancelled && Array.isArray(d.units)) {
             setSearchResults(d.units.slice(0, 12));
           }
         })
@@ -262,7 +253,7 @@ export function UnitComparator() {
                         {unit.unit_code} · {unit.rarity}
                       </p>
                       <Link
-                        href={`/units/${unit.id}`}
+                        href={`/unit?id=${encodeURIComponent(unit.id)}`}
                         className="font-black text-xl text-white hover:text-sky-300 block truncate"
                       >
                         {unit.name}

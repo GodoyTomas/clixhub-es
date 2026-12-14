@@ -9,4 +9,12 @@ npm-debug.log*
 *.tsbuildinfo
 next-env.d.ts
 /data/
+/dist-apk/
+.mobile-export-stash/
 workspace.code-workspace
+android/.gradle/
+android/local.properties
+android/app/build/
+android/app/src/main/assets/public/
+android/build/
+android/capacitor-cordova-android-plugins/build/

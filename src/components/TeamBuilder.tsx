@@ -22,6 +22,7 @@ import {
   X,
 } from 'lucide-react';
 import { useApp } from '@/context/AppContext';
+import { clientFetchFeaturedUnits, clientSearchGlobalUnits } from '@/lib/catalog-client';
 import { calculateThemeTeam } from '@/lib/match-rules';
 import { decodeSharedTeam, encodeSharedTeam } from '@/lib/team-share';
 import { FormatLegality, Unit } from '@/types/heroclix';
@@ -56,12 +57,23 @@ export function TeamBuilder({ units }: TeamBuilderProps) {
   const [newFormat, setNewFormat] = useState<FormatLegality>('Modern');
   const [pickerQuery, setPickerQuery] = useState('');
   const [pickerOnlyOwned, setPickerOnlyOwned] = useState(false);
+  const [liveFeaturedUnits, setLiveFeaturedUnits] = useState<Unit[]>(units);
   const [pickerRemoteUnits, setPickerRemoteUnits] = useState<Unit[] | null>(null);
   const [suggestMode, setSuggestMode] = useState(false);
   const [suggestLoading, setSuggestLoading] = useState(false);
   const [suggestedUnits, setSuggestedUnits] = useState<Unit[] | null>(null);
   const [cachingOffline, setCachingOffline] = useState(false);
   const importedRef = useRef(false);
+
+  useEffect(() => {
+    let cancelled = false;
+    clientFetchFeaturedUnits().then((list) => {
+      if (!cancelled && list.length > 0) setLiveFeaturedUnits(list);
+    });
+    return () => {
+      cancelled = true;
+    };
+  }, []);
 
   // Auto-import shared team when opening /teams?import=<code>
   useEffect(() => {
@@ -88,12 +100,9 @@ export function TeamBuilder({ units }: TeamBuilderProps) {
     let cancelled = false;
     const controller = new AbortController();
     const timer = setTimeout(() => {
-      fetch(`/api/units?q=${encodeURIComponent(trimmed)}&scope=all`, {
-        signal: controller.signal,
-      })
-        .then((r) => (r.ok ? r.json() : null))
+      clientSearchGlobalUnits({ q: trimmed }, controller.signal)
         .then((d) => {
-          if (!cancelled && d && Array.isArray(d.units)) {
+          if (!cancelled && Array.isArray(d.units)) {
             setPickerRemoteUnits(d.units);
           }
         })
@@ -156,19 +165,13 @@ export function TeamBuilder({ units }: TeamBuilderProps) {
     setSuggestMode(true);
     setSuggestLoading(true);
     try {
-      const params = new URLSearchParams();
-      params.set('maxPoints', String(remainingPoints));
-      params.set('format', activeTeam.format);
-      if (themeKeywordTarget) {
-        params.set('keyword', themeKeywordTarget);
-        params.set('scope', 'all');
-      }
-      const res = await fetch(`/api/units?${params.toString()}`);
-      if (res.ok) {
-        const data = await res.json();
-        if (Array.isArray(data.units)) {
-          setSuggestedUnits(data.units);
-        }
+      const data = await clientSearchGlobalUnits({
+        maxPoints: remainingPoints,
+        format: activeTeam.format,
+        keyword: themeKeywordTarget ?? undefined,
+      });
+      if (Array.isArray(data.units)) {
+        setSuggestedUnits(data.units);
       }
     } catch {
       setSuggestedUnits(null);
@@ -184,7 +187,7 @@ export function TeamBuilder({ units }: TeamBuilderProps) {
   }, [activeTeam?.id]);
 
   const pickerUnits = useMemo(() => {
-    const source = suggestMode && suggestedUnits ? suggestedUnits : pickerRemoteUnits ?? units;
+    const source = suggestMode && suggestedUnits ? suggestedUnits : pickerRemoteUnits ?? liveFeaturedUnits;
     const q = pickerQuery.trim().toLowerCase();
     return source.filter((u) => {
       if (pickerOnlyOwned && !ownedUnitIds.includes(u.id)) return false;
@@ -206,7 +209,7 @@ export function TeamBuilder({ units }: TeamBuilderProps) {
         : nameLower.includes(q) || kwMatch;
     });
   }, [
-    units,
+    liveFeaturedUnits,
     pickerRemoteUnits,
     suggestedUnits,
     suggestMode,
@@ -507,7 +510,7 @@ export function TeamBuilder({ units }: TeamBuilderProps) {
                     />
                     <div className="flex-1 min-w-0">
                       <Link
-                        href={`/units/${m.unitId}`}
+                        href={`/unit?id=${encodeURIComponent(m.unitId)}`}
                         className="font-bold text-sm text-white hover:text-sky-300 truncate block"
                       >
                         {m.name}

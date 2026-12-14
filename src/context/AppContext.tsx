@@ -1,6 +1,7 @@
 'use client';
 
 import React, { createContext, useCallback, useContext, useEffect, useState } from 'react';
+import { clientFetchUnitDetail } from '@/lib/catalog-client';
 import {
   FormatLegality,
   LanguageMode,
@@ -573,12 +574,7 @@ export function AppProvider({ children }: { children: React.ReactNode }) {
       if (uniqueIds.length === 0) return 0;
 
       const results = await Promise.all(
-        uniqueIds.map((id) =>
-          fetch(`/api/units/${encodeURIComponent(id)}`)
-            .then((r) => (r.ok ? r.json() : null))
-            .then((d) => (d?.unit ? (d.unit as Unit) : null))
-            .catch(() => null)
-        )
+        uniqueIds.map((id) => clientFetchUnitDetail(id).catch(() => null))
       );
 
       const loaded: Record<string, Unit> = {};

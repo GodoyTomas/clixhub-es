@@ -30,6 +30,7 @@ import {
 } from 'lucide-react';
 import { PAC_POWERS, POWER_COLOR_STYLES, SLOT_LABELS_ES } from '@/data/pac-powers';
 import { useApp } from '@/context/AppContext';
+import { clientFetchUnitDetail } from '@/lib/catalog-client';
 import { applyClearingPhase, applyDamageWithStopRule } from '@/lib/match-rules';
 import { MatchStatModifiers, PowerSlot, Unit } from '@/types/heroclix';
 import { InteractiveDial } from './InteractiveDial';
@@ -128,9 +129,8 @@ export function MatchCompanion({ units }: MatchCompanionProps) {
     let cancelled = false;
     Promise.all(
       idsToFetch.map((id) =>
-        fetch(`/api/units/${encodeURIComponent(id)}`)
-          .then((r) => (r.ok ? r.json() : null))
-          .then((d) => (d?.unit ? ([id, d.unit as Unit] as const) : null))
+        clientFetchUnitDetail(id)
+          .then((u) => (u ? ([id, u] as const) : null))
           .catch(() => null)
       )
     ).then((results) => {
@@ -933,7 +933,7 @@ export function MatchCompanion({ units }: MatchCompanionProps) {
                     )}
                   </button>
                   <Link
-                    href={`/units/${activeUnitCatalog.id}`}
+                    href={`/unit?id=${encodeURIComponent(activeUnitCatalog.id)}`}
                     className="text-xs font-bold text-sky-400 hover:underline"
                   >
                     Ficha completa →
