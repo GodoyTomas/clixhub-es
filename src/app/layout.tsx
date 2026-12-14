@@ -7,7 +7,7 @@ import { AppShell } from '@/components/AppShell';
 const inter = Inter({ subsets: ['latin'], variable: '--font-inter', display: 'swap' });
 
 export const metadata: Metadata = {
-  metadataBase: new URL(process.env.NEXT_PUBLIC_SITE_URL || 'https://clixhub-es.vercel.app'),
+  metadataBase: new URL(process.env.NEXT_PUBLIC_SITE_URL || 'http://localhost:3000'),
   title: {
     default: 'ClixHub ES — HeroClix en Español',
     template: '%s · ClixHub ES',

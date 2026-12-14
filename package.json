@@ -4,7 +4,7 @@
   "private": true,
   "author": "Tomas Godoy",
   "license": "UNLICENSED",
-  "description": "ClixHub ES — App PWA multiplataforma (celular y PC) para jugar HeroClix en español: buscador de 339 expansiones, fotos reales de miniaturas, dial interactivo, traductor híbrido de habilidades, armador de equipos, asistente de partida y reglamento.",
+  "description": "ClixHub ES — App PWA multiplataforma (celular y PC) para jugar HeroClix en español: 339 expansiones con fotos reales, dial interactivo con freno en STOP, lanzador de dados, Perplex/Outwit en vivo, Mi Maletín, comparador de figuras, Team Builder con modo torneo offline, traductor híbrido y PAC completa.",
   "scripts": {
     "dev": "next dev",
     "build": "next build",

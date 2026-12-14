@@ -481,7 +481,7 @@ export function AppShell({ children }: { children: React.ReactNode }) {
                 value={qrUrl}
                 onChange={(e) => setQrUrl(e.target.value)}
                 className="w-full bg-surface-900 border border-surface-700 rounded-lg px-2.5 py-1.5 text-xs text-slate-200 font-mono"
-                placeholder="https://tu-app.vercel.app"
+                placeholder="http://192.168.1.X:3000 o tu dominio HTTPS"
               />
               {qrUrl && (
                 <div className="flex flex-col items-center gap-2 pt-1">
@@ -498,8 +498,8 @@ export function AppShell({ children }: { children: React.ReactNode }) {
                   </div>
                   <p className="text-[11px] text-slate-400 text-center">
                     Escaneá con la cámara del celular. En red local cambiá{' '}
-                    <code className="text-slate-300">localhost</code> por la IP de tu PC (o usá tu
-                    URL HTTPS de Vercel para instalar la PWA).
+                    <code className="text-slate-300">localhost</code> por la IP local de tu PC (o
+                    usá tu propio dominio HTTPS para instalar la PWA).
                   </p>
                 </div>
               )}

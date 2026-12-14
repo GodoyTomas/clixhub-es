@@ -2,54 +2,78 @@
 
 > **Autor:** Tomas Godoy · **Licencia:** Todos los derechos reservados (`All Rights Reserved`)
 
-Aplicación web progresiva (**PWA**) rápida e instalable en **Android, iOS y PC** para jugar **HeroClix** en español: buscador de todas las expansiones con fotos reales de las figuras, dial interactivo clic a clic, traductor híbrido de habilidades, armador de equipos, asistente de partida en vivo y reglamento actualizable.
+Aplicación web progresiva (**PWA**) rápida e instalable en **Android, iOS y PC** para jugar **HeroClix** en español: catálogo completo de 339 expansiones con fotos reales de las miniaturas, dial interactivo con freno automático en `STOP`, lanzador de dados HeroClix, asistente de partida en modo mesa, Mi Maletín, comparador lado a lado, armador de equipos con modo torneo offline, traductor híbrido y reglamento PAC actualizable.
 
 ---
 
 ## Características Principales
 
-- **Catálogo de 339 expansiones (`/`)**: búsqueda por nombre, código, expansión, universo, formato (*Modern, Silver, Golden, Pulp*), rareza, poder y puntos máximos.
-- **Fotos reales de las miniaturas + Lightbox**: visualizá el esculpido real de cada figura con zoom y opción para vincular o subir fotos propias desde el celular o PC.
+- **Catálogo de 339 expansiones (`/`)**: búsqueda global por nombre o código en las ~11.758 figuras históricas, filtros por expansión, universo, formato (*Modern, Silver, Golden, Pulp*), rareza, poder PAC, puntos máximos, **Mi Maletín** y **Favoritas**, manteniendo búsqueda, filtros y scroll al navegar.
+- **Mi Maletín y Favoritas**: marcá las miniaturas que tenés físicamente para filtrar el buscador y armar equipos usando únicamente tu colección.
+- **Comparador lado a lado (`/compare`)**: enfrentá 2 figuras simultáneamente con fotos, costos, rango, objetivos, tabla completa de clics, keywords compartidas (compatibilidad de *Theme Team*), Traits y Poderes Especiales.
+- **Fotos reales de las miniaturas + Lightbox**: visualizá el esculpido real de cada figura con zoom y opción para vincular URL o subir fotos propias desde el celular o PC (con compresión automática WebP/JPEG).
 - **Dial interactivo en vivo (`/units/[id]`)**:
   - Selector de *Starting Lines* (múltiples costos en puntos).
-  - Giro de clics (`+1 daño`, `-1 curar`, `KO`) e indicadores `STOP`.
-  - Los **12 colores exactos de la PAC** + casilla blanca de Poder Especial + vista de tabla completa del dial.
+  - Giro de clics (`Curar -1`, daño rápido `+1 / +2 / +3 / +4`, `KO`) con **freno automático en clics `STOP`**.
+  - Los **12 colores exactos de la PAC** + casilla blanca de Poder Especial (con soporte para múltiples poderes especiales por slot) + tabla completa del dial.
   - Selector rápido **`ES` · `ES+EN` (Dual) · `EN`**.
-- **Traductor híbrido especializado (`/translate` y `/api/translate`)**:
-  - **Capa 1 (Glosario HeroClix offline)**: diccionario fijo de los 48 poderes estándar PAC y terminología de mesa (*casillas*, *línea de visión*, *fichas de acción*, *daño penetrante*).
-  - **Capa 2 (Gemini API + Caché)**: traducción contextual para *Traits* y *Special Powers* cacheada en PostgreSQL (`translations_cache`).
-- **Armador de Equipos (`/teams`)**: límite de puntos, formatos, detector automático de **Theme Team** e iniciativa, y carga directa al Asistente de Partida.
-- **Asistente de Partida en vivo (`/play`)**: diales simultáneos de tus figuras, control de fichas de acción (`0 / 1 / 2`), contador de turnos, marcador de puntos de victoria, reloj de ronda de 50 min y consulta rápida de PAC.
+- **Armador de Equipos (`/teams`)**:
+  - Límite de puntos, formatos y validación automática de legalidad.
+  - Detector de **Theme Team**, bono de iniciativa y contador de usos de **TTPC** (*Theme Team Probability Control*).
+  - **Asistente de puntos restantes**: sugiere figuras compatibles con tu keyword temática que entren en los puntos sobrantes.
+  - **Compartir / Importar equipo por link** (`/teams?import=...`) y copia lista para WhatsApp.
+  - **Modo Torneo Offline**: descargá y guardá todos los diales completos del equipo en el dispositivo para jugar sin señal.
+- **Asistente de Partida en Vivo — Modo Mesa (`/play`)**:
+  - Diales simultáneos con Traits, Special Powers e Improved Abilities visibles sin salir de la partida.
+  - **Lanzador de dados HeroClix**: `2d6` conectado al Ataque/Daño modificado (detecta Crítico doble 6 y Fallo Crítico doble 1) + accesos `1d6` (*Super Senses/Impervious/Shape Change*, *Willpower/Leadership*, *Break Away* con detección de *Plasticity*, *Blades/Claws/Fangs* y *Regeneración/Support*).
+  - **Modificadores temporales en vivo**: `Perplex` (`-3` a `+3` por stat), `Outwit` por slot y cobertura de terreno difícil (*Hindering*).
+  - **Control real de acciones y *Clearing***: contador de acciones por turno con detección automática de *Leadership* (`+1`) y limpieza de fichas únicamente a figuras que descansaron.
+  - **Reloj de ronda de 50 min** con alertas sonoras/vibración (a los 5 min y al finalizar), **Pantalla Fija** (*Screen Wake Lock*), **Tracker de KOs del rival** y modal de **PAC Rápida**.
 - **Reglamento y PAC Interactiva (`/rules`)**: los 48 poderes estándar en español/inglés, Reglamento Comprensivo indexado y Team Abilities.
-- **Actualización automática (`scripts/sync/` + `.github/workflows/sync.yml`)**: monitor del portal oficial de reglas de WizKids y sincronizador de expansiones hacia Supabase o modo local.
+- **Traductor híbrido especializado (`/translate` y `/api/translate`)**:
+  - **Capa 1 (Glosario HeroClix offline)**: diccionario fijo de los 48 poderes PAC y terminología de mesa (*casillas*, *línea de visión*, *fichas de acción*, *daño penetrante*).
+  - **Capa 2 (Gemini API + Caché)**: traducción contextual para *Traits* y *Special Powers* cacheada en disco o PostgreSQL (`translations_cache`).
+- **PWA Profesional, Backup y Celular**:
+  - Íconos PNG HD (`192×192`, `512×512`, `maskable`, `apple-touch-icon`), página `/offline`, banner inteligente de instalación (Android e iOS) e indicador de conexión.
+  - **Ajustes (⚙️)**: Exportar / Restaurar respaldo completo en `.json` y **Código QR** para abrirla directo desde el celular.
+- **Automatización y CI**: sincronizador semanal (`scripts/sync/` + `.github/workflows/sync.yml`), tests unitarios (`npm test`) y CI automático (`.github/workflows/ci.yml`).
 
 ---
 
 ## Stack Tecnológico
 
 - **Frontend / PWA:** Next.js 14 (App Router), React 18, TypeScript, Tailwind CSS, Service Worker + `manifest.json`
-- **Backend & Base de Datos:** Next.js Route Handlers + Supabase (PostgreSQL Full-Text Search & Storage)
+- **Backend & Base de Datos (opcional):** Next.js Route Handlers + Supabase (PostgreSQL + índices GIN/trigram & Storage)
 - **Traducción:** Motor híbrido (Glosario HeroClix + Google Gemini API con caché persistente)
-- **Automatización:** Scripts `tsx` + GitHub Actions programado
+- **Calidad y Automatización:** `tsx --test`, TypeScript strict, GitHub Actions CI & Sync
 
 ---
 
-## Instalación y Uso Local
+## Instalación y Uso Local (PC y Celular en Red Local)
 
 ```bash
 npm install
 npm run dev
 ```
 
-Abrí `http://localhost:3000` en tu navegador (o desde tu celular usando la IP local de tu PC).
+1. Abrí `http://localhost:3000` en tu navegador.
+2. Para abrirla desde tu **celular en la misma red Wi-Fi**, usá la IP local de tu PC (ej. `http://192.168.1.X:3000`) o escaneá el **QR** desde el botón de Ajustes (⚙️).
+3. Para instalarla como **PWA nativa** en Android/iOS, servila bajo tu propio dominio **HTTPS** (por ejemplo detrás de tu servidor o túnel HTTPS).
 
-### Variables de Entorno (opcionales para nube)
-
-Copiá `.env.example` a `.env.local` si deseás conectar tu propia instancia de **Supabase** y **Gemini API**, y ejecutá `supabase/schema.sql` en el SQL Editor de Supabase.
+### Comandos útiles
 
 ```bash
-npm run sync:all
+npm run dev        # Servidor de desarrollo
+npm run typecheck  # Validación TypeScript
+npm test           # Tests unitarios (PAC, STOP, Clearing, Theme Team, compartir, glosario)
+npm run build      # Compilación de producción
+npm run start      # Servidor de producción
+npm run sync:all   # Sincronización manual de reglas y catálogo
 ```
+
+### Variables de Entorno (opcionales)
+
+La app funciona 100% sin configurar variables. Si querés conectar tu propia instancia de **Supabase** y **Gemini API**, copiá `.env.example` a `.env.local` y ejecutá `supabase/schema.sql` en el SQL Editor de Supabase.
 
 ---
 
