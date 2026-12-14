@@ -22,6 +22,7 @@ import {
   X,
 } from 'lucide-react';
 import { useApp } from '@/context/AppContext';
+import { calculateThemeTeam } from '@/lib/match-rules';
 import { decodeSharedTeam, encodeSharedTeam } from '@/lib/team-share';
 import { FormatLegality, Unit } from '@/types/heroclix';
 
@@ -118,13 +119,10 @@ export function TeamBuilder({ units }: TeamBuilderProps) {
 
   const remainingPoints = activeTeam ? Math.max(0, activeTeam.pointLimit - totalPoints) : 0;
 
-  // Calculate Theme Team (shared keywords across all members)
-  const sharedKeywords = useMemo(() => {
-    if (!activeTeam || activeTeam.members.length < 2) return [];
-    const firstSet = new Set(activeTeam.members[0].keywords);
-    return Array.from(firstSet).filter((kw) =>
-      activeTeam.members.every((m) => m.keywords.includes(kw))
-    );
+  // Calculate Theme Team (shared keywords across all members) & TTPC
+  const { sharedKeywords, ttpcUses } = useMemo(() => {
+    if (!activeTeam) return { sharedKeywords: [] as string[], ttpcUses: 0 };
+    return calculateThemeTeam(activeTeam.members, activeTeam.pointLimit);
   }, [activeTeam]);
 
   // Primary theme keyword candidate (if 1 member, use its first keyword; if 2+, use shared keyword)
@@ -146,12 +144,6 @@ export function TeamBuilder({ units }: TeamBuilderProps) {
       return !fmts.includes(activeTeam.format);
     });
   }, [activeTeam, units]);
-
-  // TTPC uses (Theme Team Probability Control: 1 per 100 build pts when Theme Team active)
-  const ttpcUses =
-    activeTeam && sharedKeywords.length > 0
-      ? Math.max(1, Math.floor(activeTeam.pointLimit / 100))
-      : 0;
 
   const handleSuggestRemaining = async () => {
     if (!activeTeam || remainingPoints <= 0) return;

@@ -1,9 +1,12 @@
 {
+  "id": "/",
   "name": "ClixHub ES — HeroClix en Español",
   "short_name": "ClixHub ES",
-  "description": "Buscador de unidades HeroClix de todas las expansiones, fotos reales, dial interactivo, traductor de habilidades al español, armador de equipos, asistente de partida y reglamento.",
+  "description": "Buscador de unidades HeroClix de todas las expansiones, fotos reales, dial interactivo, dados, traductor al español, armador de equipos, asistente de partida y reglamento.",
   "start_url": "/",
+  "scope": "/",
   "display": "standalone",
+  "display_override": ["window-controls-overlay", "standalone", "minimal-ui"],
   "background_color": "#090b10",
   "theme_color": "#090b10",
   "orientation": "portrait-primary",
@@ -11,16 +14,28 @@
   "categories": ["games", "entertainment", "utilities"],
   "icons": [
     {
+      "src": "/icons/icon-192.png",
+      "sizes": "192x192",
+      "type": "image/png",
+      "purpose": "any"
+    },
+    {
+      "src": "/icons/icon-512.png",
+      "sizes": "512x512",
+      "type": "image/png",
+      "purpose": "any"
+    },
+    {
+      "src": "/icons/icon-maskable-512.png",
+      "sizes": "512x512",
+      "type": "image/png",
+      "purpose": "maskable"
+    },
+    {
       "src": "/icons/icon.svg",
       "sizes": "any",
       "type": "image/svg+xml",
       "purpose": "any"
-    },
-    {
-      "src": "/icons/icon-maskable.svg",
-      "sizes": "any",
-      "type": "image/svg+xml",
-      "purpose": "maskable"
     }
   ],
   "shortcuts": [
@@ -40,7 +55,7 @@
       "name": "Asistente de Partida",
       "short_name": "Partida",
       "url": "/play",
-      "description": "Dial en vivo, tokens y reloj de torneo"
+      "description": "Dial en vivo, dados, tokens y reloj de torneo"
     },
     {
       "name": "Reglas y PAC",

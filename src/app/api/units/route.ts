@@ -36,11 +36,18 @@ export async function GET(request: NextRequest) {
     getExpansions(),
   ]);
 
-  return NextResponse.json({
-    total: units.length,
-    searchedAllExpansions:
-      (!expansion || expansion === 'all') && (scope === 'all' || (q ?? '').trim().length >= 2),
-    units,
-    expansions,
-  });
+  return NextResponse.json(
+    {
+      total: units.length,
+      searchedAllExpansions:
+        (!expansion || expansion === 'all') && (scope === 'all' || (q ?? '').trim().length >= 2),
+      units,
+      expansions,
+    },
+    {
+      headers: {
+        'Cache-Control': 'public, s-maxage=3600, stale-while-revalidate=86400',
+      },
+    }
+  );
 }

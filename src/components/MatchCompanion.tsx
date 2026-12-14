@@ -30,6 +30,7 @@ import {
 } from 'lucide-react';
 import { PAC_POWERS, POWER_COLOR_STYLES, SLOT_LABELS_ES } from '@/data/pac-powers';
 import { useApp } from '@/context/AppContext';
+import { applyClearingPhase, applyDamageWithStopRule } from '@/lib/match-rules';
 import { MatchStatModifiers, PowerSlot, Unit } from '@/types/heroclix';
 import { InteractiveDial } from './InteractiveDial';
 import { DiceRoller } from './DiceRoller';
@@ -321,25 +322,21 @@ export function MatchCompanion({ units }: MatchCompanionProps) {
 
   // Real HeroClix Clearing Phase: clear tokens ONLY from units that were NOT given a token this turn
   const handleNextTurn = () => {
-    let clearedCount = 0;
-    updateMatchSession((prev) => ({
-      ...prev,
-      turnNumber: prev.turnNumber + 1,
-      actionsUsedThisTurn: 0,
-      units: prev.units.map((u) => {
-        const shouldClear = !u.actedThisTurn && u.actionTokens > 0;
-        if (shouldClear) clearedCount += 1;
-        return {
-          ...u,
-          actionTokens: shouldClear ? 0 : u.actionTokens,
-          actedThisTurn: false,
-        };
-      }),
-    }));
+    let cleared = 0;
+    updateMatchSession((prev) => {
+      const res = applyClearingPhase(prev.units);
+      cleared = res.clearedCount;
+      return {
+        ...prev,
+        turnNumber: prev.turnNumber + 1,
+        actionsUsedThisTurn: 0,
+        units: res.units,
+      };
+    });
     showToast(
-      `Turno ${matchSession.turnNumber + 1} · Clearing aplicado (${clearedCount} figura${
-        clearedCount === 1 ? '' : 's'
-      } limpiada${clearedCount === 1 ? '' : 's'})`
+      `Turno ${matchSession.turnNumber + 1} · Clearing aplicado (${cleared} figura${
+        cleared === 1 ? '' : 's'
+      } limpiada${cleared === 1 ? '' : 's'})`
     );
   };
 
@@ -379,26 +376,14 @@ export function MatchCompanion({ units }: MatchCompanionProps) {
     const mu = matchSession.units.find((u) => u.instanceId === instanceId);
     const cat = unitMap.get(unitId);
     if (!mu || mu.isKO) return;
-    const maxClicks = cat?.dial.length || 6;
-
-    let next = mu.currentClick;
-    let hitStop: number | null = null;
-    for (let step = 0; step < amount; step++) {
-      next += 1;
-      if (next > maxClicks) {
-        next = maxClicks + 1;
-        break;
-      }
-      const revealed = cat?.dial.find((d) => d.click === next);
-      if (revealed?.is_stop_click) {
-        hitStop = next;
-        break;
-      }
-    }
-
-    setUnitClick(instanceId, next, maxClicks);
-    if (hitStop !== null) {
-      showToast(`🛑 ¡STOP click en ${mu.name} (clic ${hitStop})! Giro detenido.`);
+    const dial =
+      cat?.dial && cat.dial.length > 0
+        ? cat.dial
+        : Array.from({ length: 6 }, (_, i) => ({ click: i + 1 }));
+    const { nextClick, hitStopClick } = applyDamageWithStopRule(dial, mu.currentClick, amount);
+    setUnitClick(instanceId, nextClick, dial.length);
+    if (hitStopClick !== null) {
+      showToast(`🛑 ¡STOP click en ${mu.name} (clic ${hitStopClick})! Giro detenido.`);
     }
   };
 

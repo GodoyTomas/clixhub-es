@@ -9,5 +9,12 @@ export async function GET(
   if (!unit) {
     return NextResponse.json({ error: 'Unidad no encontrada' }, { status: 404 });
   }
-  return NextResponse.json({ unit });
+  return NextResponse.json(
+    { unit },
+    {
+      headers: {
+        'Cache-Control': 'public, s-maxage=3600, stale-while-revalidate=86400',
+      },
+    }
+  );
 }

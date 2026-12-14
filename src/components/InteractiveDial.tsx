@@ -19,6 +19,7 @@ import {
 } from 'lucide-react';
 import { getPacPower, POWER_COLOR_STYLES, SLOT_LABELS_ES } from '@/data/pac-powers';
 import { useApp } from '@/context/AppContext';
+import { applyDamageWithStopRule } from '@/lib/match-rules';
 import { CombatStatCell, MatchStatModifiers, PowerSlot, Unit } from '@/types/heroclix';
 
 interface InteractiveDialProps {
@@ -88,28 +89,13 @@ export function InteractiveDial({
    */
   const applyDamage = (amount: number) => {
     if (isKO || amount <= 0) return;
-    let next = currentClick;
-    let hitStop: number | null = null;
-
-    for (let step = 0; step < amount; step++) {
-      next += 1;
-      if (next > maxClicks) {
-        next = maxClicks + 1;
-        break;
-      }
-      const revealed = unit.dial.find((d) => d.click === next);
-      if (revealed?.is_stop_click) {
-        hitStop = next;
-        break;
-      }
-    }
-
-    setClick(next);
-    if (hitStop !== null) {
+    const { nextClick, hitStopClick } = applyDamageWithStopRule(unit.dial, currentClick, amount);
+    setClick(nextClick);
+    if (hitStopClick !== null) {
       if (onStopTriggered) {
-        onStopTriggered(hitStop);
+        onStopTriggered(hitStopClick);
       } else {
-        showToast(`¡STOP click en clic ${hitStop}! Se detuvo el giro del dial.`);
+        showToast(`¡STOP click en clic ${hitStopClick}! Se detuvo el giro del dial.`);
       }
     }
   };

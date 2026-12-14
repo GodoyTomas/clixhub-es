@@ -88,6 +88,9 @@ interface AppContextValue {
   cacheUnitOffline: (unit: Unit) => void;
   cacheTeamUnitsOffline: (team: SavedTeam) => Promise<number>;
   isTeamCachedOffline: (team: SavedTeam) => boolean;
+  // Backup & Restore (JSON export/import)
+  exportUserData: () => string;
+  importUserData: (rawJson: string) => boolean;
   toast: string | null;
   showToast: (msg: string) => void;
 }
@@ -604,6 +607,54 @@ export function AppProvider({ children }: { children: React.ReactNode }) {
     [offlineUnitCache]
   );
 
+  const exportUserData = useCallback((): string => {
+    return JSON.stringify(
+      {
+        app: 'clixhub-es',
+        version: 1,
+        exportedAt: new Date().toISOString(),
+        langMode,
+        teams,
+        ownedUnitIds,
+        favoriteUnitIds,
+        customPhotos,
+      },
+      null,
+      2
+    );
+  }, [langMode, teams, ownedUnitIds, favoriteUnitIds, customPhotos]);
+
+  const importUserData = useCallback(
+    (rawJson: string): boolean => {
+      try {
+        const parsed = JSON.parse(rawJson);
+        if (!parsed || typeof parsed !== 'object') return false;
+        if (parsed.langMode === 'es' || parsed.langMode === 'en' || parsed.langMode === 'dual') {
+          setLangModeState(parsed.langMode);
+        }
+        if (Array.isArray(parsed.teams) && parsed.teams.length > 0) {
+          setTeams(parsed.teams);
+          setActiveTeamId(parsed.teams[0].id ?? null);
+        }
+        if (Array.isArray(parsed.ownedUnitIds)) {
+          setOwnedUnitIds(parsed.ownedUnitIds.map(String));
+        }
+        if (Array.isArray(parsed.favoriteUnitIds)) {
+          setFavoriteUnitIds(parsed.favoriteUnitIds.map(String));
+        }
+        if (parsed.customPhotos && typeof parsed.customPhotos === 'object') {
+          setCustomPhotos(parsed.customPhotos);
+        }
+        showToast('Backup restaurado correctamente');
+        return true;
+      } catch {
+        showToast('El archivo de backup no es válido');
+        return false;
+      }
+    },
+    [showToast]
+  );
+
   return (
     <AppContext.Provider
       value={{
@@ -638,6 +689,8 @@ export function AppProvider({ children }: { children: React.ReactNode }) {
         cacheUnitOffline,
         cacheTeamUnitsOffline,
         isTeamCachedOffline,
+        exportUserData,
+        importUserData,
         toast,
         showToast,
       }}

@@ -147,7 +147,31 @@ export async function searchUnits(filters: UnitSearchFilters = {}): Promise<Unit
     (filters.scope === 'all' || Boolean((filters.q ?? '').trim().length >= 2));
 
   let all: Unit[];
-  if (shouldSearchAllSets) {
+  const sb = getSupabaseClient();
+  if (shouldSearchAllSets && sb) {
+    // Fast Postgres query using GIN/trigram indexes when Supabase is configured
+    let queryBuilder = sb.from('units').select('*').limit(500);
+    const trimmedQ = (filters.q ?? '').trim();
+    if (trimmedQ) {
+      queryBuilder = queryBuilder.ilike('name', `%${trimmedQ}%`);
+    }
+    if (filters.keyword && filters.keyword !== 'all') {
+      queryBuilder = queryBuilder.contains('keywords', [filters.keyword]);
+    }
+    if (filters.universe && filters.universe !== 'all') {
+      queryBuilder = queryBuilder.eq('universe', filters.universe);
+    }
+    if (filters.format && filters.format !== 'all') {
+      queryBuilder = queryBuilder.contains('formats', [filters.format]);
+    }
+    const { data, error } = await queryBuilder;
+    if (!error && data && data.length > 0) {
+      all = data as Unit[];
+    } else {
+      const fullIndex = await fetchAllHcUnitsIndex();
+      all = fullIndex.length > 0 ? fullIndex : await getAllUnits();
+    }
+  } else if (shouldSearchAllSets) {
     const fullIndex = await fetchAllHcUnitsIndex();
     all = fullIndex.length > 0 ? fullIndex : await getAllUnits();
   } else {

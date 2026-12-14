@@ -33,7 +33,19 @@ body {
   background: #3b4b6e;
 }
 
+@layer base {
+  button,
+  a,
+  select,
+  input {
+    touch-action: manipulation;
+  }
+}
+
 @layer utilities {
+  .safe-top {
+    padding-top: env(safe-area-inset-top);
+  }
   .safe-bottom {
     padding-bottom: max(0.5rem, env(safe-area-inset-bottom));
   }
