@@ -96,13 +96,22 @@ export async function runUnitsSync() {
   const sb = getSupabaseAdminClient();
   if (sb) {
     console.log('[sync-units] Guardando catálogo en Supabase...');
+    const expansionRows = expansions.map((e) => ({
+      ...e,
+      release_date: e.release_date && /^\d{4}-\d{2}-\d{2}$/.test(e.release_date) ? e.release_date : null,
+    }));
     const { error: expErr } = await sb
       .from('expansions')
-      .upsert(expansions, { onConflict: 'id' });
+      .upsert(expansionRows, { onConflict: 'id' });
     if (expErr) throw expErr;
 
-    const { error: unitErr } = await sb.from('units').upsert(units, { onConflict: 'id' });
-    if (unitErr) throw unitErr;
+    const unitRows = units.map(({ dial_length: _dl, powers_summary: _ps, ...row }) => row);
+    const CHUNK_SIZE = 500;
+    for (let i = 0; i < unitRows.length; i += CHUNK_SIZE) {
+      const chunk = unitRows.slice(i, i + CHUNK_SIZE);
+      const { error: unitErr } = await sb.from('units').upsert(chunk, { onConflict: 'id' });
+      if (unitErr) throw unitErr;
+    }
 
     await sb.from('sync_logs').insert({
       job_type: 'units',

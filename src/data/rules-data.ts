@@ -1,0 +1,334 @@
+import { RuleSection, TeamAbility } from '@/types/heroclix';
+
+export const RULES_VERSION = 'Reglamento 2025.1';
+export const RULES_UPDATED_AT = '2026-12-01';
+
+export const RULE_SECTIONS: RuleSection[] = [
+  {
+    id: 'core-turn-sequence',
+    category: 'core',
+    section_number: '1.1',
+    title_en: 'Turn Sequence & Action Total',
+    title_es: 'Secuencia de Turno y Total de Acciones',
+    summary_es: 'Cada jugador recibe 1 acción por cada 100 puntos de partida (3 acciones en 300 pts).',
+    content_en:
+      'A turn consists of: (1) Beginning of Turn effects (Leadership, Willpower, Poison, etc.), (2) Action Phase where you assign Costed Actions up to your Action Total (1 per 100 build points) and any number of FREE actions, and (3) Clearing Phase where you remove all action tokens from characters that were not given an action token this turn.',
+    content_es:
+      'Cada turno tiene tres fases:\n1) Inicio del Turno: se resuelven efectos automáticos como Liderazgo (Leadership), Fuerza de Voluntad (Willpower) y Veneno (Poison).\n2) Fase de Acciones: asignás acciones con costo (MOVE, CLOSE, RANGE, POWER) hasta tu Total de Acciones (1 por cada 100 pts de construcción, ej. 3 acciones en partidas de 300 pts) y acciones FREE.\n3) Fase de Limpieza (Clearing): retirá todas las fichas de acción de las figuras que NO recibieron ninguna ficha de acción durante este turno.',
+    keywords: ['turno', 'acciones', 'clearing', 'fichas', 'action token', 'inicio'],
+    version: RULES_VERSION,
+    updated_at: RULES_UPDATED_AT,
+  },
+  {
+    id: 'core-action-tokens',
+    category: 'core',
+    section_number: '1.2',
+    title_en: 'Action Tokens & Pushing',
+    title_es: 'Fichas de Acción y Regla Moderna (Sin Pushing Damage)',
+    summary_es: 'Un personaje puede tener hasta 2 fichas de acción; ya no existe el daño por empuje (Pushing).',
+    content_en:
+      'When a character is given a Costed Action (MOVE, CLOSE, RANGE, POWER), place 1 action token on it after resolutions. A character with 2 action tokens cannot be given Costed Actions. Under modern HeroClix rules, giving a second action token does NOT deal pushing damage.',
+    content_es:
+      'Cuando una figura realiza una acción con costo (MOVE, CLOSE, RANGE o POWER), recibe 1 ficha de acción al resolverla.\n• Una figura puede actuar con 0 o 1 ficha de acción.\n• Con 2 fichas de acción la figura queda agotada y NO puede recibir acciones con costo (sí puede recibir acciones FREE).\n• En las reglas modernas de HeroClix ya NO existe el Pushing Damage (no recibe daño por ponerse la segunda ficha).',
+    keywords: ['fichas', 'action token', 'pushing', 'agotado', 'free'],
+    version: RULES_VERSION,
+    updated_at: RULES_UPDATED_AT,
+  },
+  {
+    id: 'combat-attacks',
+    category: 'combat',
+    section_number: '2.1',
+    title_en: 'Making an Attack & Critical Hit/Miss',
+    title_es: 'Resolución de Ataques, Crítico y Fallo Crítico',
+    summary_es: 'Tirá 2d6 + Ataque >= Defensa rival. Doble 6 es Crítico (+1 daño); doble 1 es Fallo Crítico (1 daño inevitable al atacante).',
+    content_en:
+      'Roll 2d6 and add the attacker\'s modified Attack value. If the total equals or exceeds the target\'s modified Defense value, the attack hits.\n- Critical Hit (natural 12 / double 6): Automatically hits and increases damage dealt by +1.\n- Critical Miss (natural 2 / double 1): Automatically misses and the attacker is dealt 1 unavoidable damage after resolutions.',
+    content_es:
+      'Para atacar, tirá 2d6 y sumá el valor de Ataque modificado de tu figura. Si iguala o supera la Defensa modificada del objetivo, el ataque impacta.\n• Golpe Crítico (doble 6 natural): siempre impacta e inflige +1 de daño adicional.\n• Fallo Crítico (doble 1 natural): siempre falla y el atacante recibe 1 de daño inevitable después de resolver la acción.',
+    keywords: ['ataque', 'critico', 'critical hit', 'critical miss', '2d6', 'defensa'],
+    version: RULES_VERSION,
+    updated_at: RULES_UPDATED_AT,
+  },
+  {
+    id: 'combat-damage-types',
+    category: 'combat',
+    section_number: '2.2',
+    title_en: 'Normal, Penetrating & Unavoidable Damage',
+    title_es: 'Tipos de Daño: Normal, Penetrante e Inevitable',
+    summary_es: 'El daño penetrante ignora reductores (salvo Invincible); el daño inevitable no puede reducirse ni evitarse.',
+    content_en:
+      '- Normal Damage: Can be reduced by reducers (Toughness, Invulnerability, Impervious, Invincible).\n- Penetrating Damage: Cannot be reduced by standard reducers (except Invincible).\n- Unavoidable Damage: Cannot be reduced, transferred, or prevented.',
+    content_es:
+      '• Daño Normal: puede reducirse con Dureza (-1), Invulnerabilidad (-2), Impenetrable (-2 o 0 con 5-6) o Invencible (-2, máx 3).\n• Daño Penetrante: ignora todos los reductores de daño excepto Invencible (Invincible).\n• Daño Inevitable: no puede ser reducido, evitado ni transferido (ni siquiera por Invencible o Mente Maestra).',
+    keywords: ['daño', 'penetrante', 'inevitable', 'reductor', 'invincible', 'toughness'],
+    version: RULES_VERSION,
+    updated_at: RULES_UPDATED_AT,
+  },
+  {
+    id: 'combat-knockback',
+    category: 'combat',
+    section_number: '2.3',
+    title_en: 'Knockback',
+    title_es: 'Empuje (Knockback)',
+    summary_es: 'Solo se aplica si un efecto otorga KNOCKBACK. Chocar contra paredes o caer de elevado inflige +1 de daño.',
+    content_en:
+      'Under current rules, Knockback only occurs when an attack or effect specifically grants KNOCKBACK (such as Force Blast, Quake, or Super Strength). The hit character is pushed back along a straight path; hitting Blocking terrain or falling off Elevated terrain deals 1 knockback damage.',
+    content_es:
+      'En las reglas actuales, el Empuje (Knockback) NO ocurre automáticamente al sacar dobles: solo ocurre si un poder o habilidad dice explícitamente KNOCKBACK (como Quake, Force Blast o Super Strength).\nSi la figura empujada choca contra terreno bloqueante o cae desde terreno elevado, recibe 1 de daño adicional por Knockback.',
+    keywords: ['knockback', 'empuje', 'pared', 'bloqueante', 'elevado'],
+    version: RULES_VERSION,
+    updated_at: RULES_UPDATED_AT,
+  },
+  {
+    id: 'movement-breakaway',
+    category: 'movement',
+    section_number: '3.1',
+    title_en: 'Break Away & Flight (Carry)',
+    title_es: 'Separarse (Break Away), Vuelo y Transporte (Carry)',
+    summary_es: 'Para moverte estando adyacente a un rival necesitás 4-6 en 1d6. Las figuras con Vuelo pueden transportar aliados.',
+    content_en:
+      'If a character begins moving while adjacent to an opposing character, it must roll 1d6 to Break Away (succeeds on 4-6). Characters with the Wing (Flight) symbol have Improved Movement: Elevated, Hindering, Outdoor Blocking, Characters, and may Carry 1 adjacent friendly character of smaller or equal base size.',
+    content_es:
+      '• Break Away: si empezás a moverte adyacente a un personaje rival, tirá 1d6. Con 4, 5 o 6 te separás y movés normalmente; con 1-3 tu movimiento termina inmediatamente.\n• Vuelo (Ala): otorga Movimiento Mejorado (ignora terreno elevado, difícil, bloqueante exterior y personajes) y permite Transportar (Carry) 1 aliado adyacente que no sea más grande.',
+    keywords: ['break away', 'vuelo', 'flight', 'carry', 'transportar', 'movimiento'],
+    version: RULES_VERSION,
+    updated_at: RULES_UPDATED_AT,
+  },
+  {
+    id: 'terrain-types',
+    category: 'terrain',
+    section_number: '4.1',
+    title_en: 'Terrain Types & Line of Fire',
+    title_es: 'Tipos de Terreno y Línea de Visión (Line of Fire)',
+    summary_es: 'Verde = Difícil (+1 Def a distancia), Marrón = Bloqueante, Rojo = Elevado, Naranja = Interior/Exterior.',
+    content_en:
+      '- Hindering (Green): Stops movement upon entering; grants +1 Defense against range attacks.\n- Blocking (Brown): Cannot be entered and blocks Line of Fire.\n- Elevated (Red): Higher level; blocks Line of Fire between different elevations unless on the rim.\n- Water (Blue): Treated as Hindering unless the character has the Dolphin symbol.',
+    content_es:
+      '• Terreno Difícil / Hindering (Borde Verde): detiene el movimiento al entrar (salvo Movimiento Mejorado) y otorga +1 a la Defensa contra ataques a distancia.\n• Terreno Bloqueante (Borde Marrón): no se puede atravesar y bloquea la línea de visión.\n• Terreno Elevado (Borde Rojo): bloquea línea de visión hacia arriba/abajo salvo que el personaje esté en el borde (rim).\n• Agua (Borde Azul): funciona como terreno difícil salvo para personajes con símbolo Delfín.',
+    keywords: ['terreno', 'hindering', 'blocking', 'elevated', 'linea de vision', 'line of fire'],
+    version: RULES_VERSION,
+    updated_at: RULES_UPDATED_AT,
+  },
+  {
+    id: 'team-theme-teams',
+    category: 'team',
+    section_number: '5.1',
+    title_en: 'Theme Teams & Initiative Bonus',
+    title_es: 'Theme Teams (Equipos Temáticos) y Bono de Iniciativa',
+    summary_es: 'Si todas tus figuras comparten una keyword, sumás +1 a la tirada de mapa por cada figura y ganás Probabilidades Temáticas.',
+    content_en:
+      'If every character on your starting force (at least 2 characters) shares a keyword, your force is a Theme Team. You add +1 per character on your force to the roll to choose the map (First Player roll). Named Theme Teams also grant Theme Team Probability Control (TTPC) uses.',
+    content_es:
+      'Si todas las figuras de tu equipo (mínimo 2) comparten una misma keyword (ej. Avengers, X-Men, Gotham City), formás un Theme Team:\n• Bono de Mapa: sumás +1 a la tirada inicial de mapa por cada figura en tu equipo.\n• Theme Team Probability Control (TTPC): en equipos con keyword con nombre propio (Named), ganás usos de Control de Probabilidad temático (hasta 1 uso por cada 100 puntos de partida).',
+    keywords: ['theme team', 'keyword', 'iniciativa', 'mapa', 'ttpc'],
+    version: RULES_VERSION,
+    updated_at: RULES_UPDATED_AT,
+  },
+  {
+    id: 'keyphrase-stop-protected',
+    category: 'keyphrase',
+    section_number: '6.1',
+    title_en: 'STOP, PROTECTED & SAFEGUARD',
+    title_es: 'Frases Clave: STOP, PROTECTED y SAFEGUARD',
+    summary_es: 'STOP detiene el giro del dial al revelarse; PROTECTED evita ser elegido/afectado; SAFEGUARD protege contra poderes específicos.',
+    content_en:
+      '- STOP: When this click is revealed due to damage from an opponent\'s attack, stop turning the dial.\n- PROTECTED: [Effect]: This character cannot be targeted or affected by that effect (e.g. PROTECTED: Outwit).\n- SAFEGUARD: [Power]: This character cannot be targeted by the listed power and ignores its effects.',
+    content_es:
+      '• STOP: cuando este clic se revela al recibir daño de un ataque rival, detené inmediatamente el giro del dial (no pierde más clics de ese ataque).\n• PROTECTED: [Efecto]: este personaje no puede ser afectado ni elegido por ese efecto (ej. PROTECTED: Outwit significa que no le pueden anular ese poder).\n• SAFEGUARD: [Poder]: inmunidad total contra el poder indicado.',
+    keywords: ['stop', 'protected', 'safeguard', 'keyphrase', 'inmune'],
+    version: RULES_VERSION,
+    updated_at: RULES_UPDATED_AT,
+  },
+  {
+    id: 'formats-overview',
+    category: 'formats',
+    section_number: '7.1',
+    title_en: 'HeroClix Constructed Formats',
+    title_es: 'Formatos de Juego: Modern, Silver, Golden y Pulp',
+    summary_es: 'Modern (últimos ~2-3 años), Silver (desde 2017 aprox.), Golden (todo) y Pulp (solo Common, Uncommon y Rare).',
+    content_en:
+      '- Modern Age: Recent sets (typically last 2-3 years of releases) used in official WizKids tournaments.\n- Silver Age: Expanded modern-era card pool (roughly 2017 onward).\n- Golden Age: All HeroClix sets ever released.\n- Pulp: Fun accessible format allowing only Common, Uncommon, and Rare figures without equipment/special terrain.',
+    content_es:
+      '• Modern Age: formato oficial competitivo con las expansiones más recientes (últimos 2–3 años).\n• Silver Age: formato extendido con expansiones modernas desde la nueva era de cartas.\n• Golden Age: todas las expansiones históricas de HeroClix.\n• Pulp: formato accesible y muy popular que permite únicamente figuras Common, Uncommon y Rare.',
+    keywords: ['modern', 'silver', 'golden', 'pulp', 'formato', 'torneo'],
+    version: RULES_VERSION,
+    updated_at: RULES_UPDATED_AT,
+  },
+];
+
+export const TEAM_ABILITIES: TeamAbility[] = [
+  {
+    id: 'avengers',
+    name_en: 'Avengers',
+    name_es: 'Avengers (Vengadores)',
+    universe: 'Marvel',
+    description_en: 'When this character is given a MOVE action, modify speed +1.',
+    description_es: 'Cuando este personaje realiza una acción MOVE, modifica su Velocidad +1.',
+  },
+  {
+    id: 'x-men',
+    name_en: 'X-Men',
+    name_es: 'X-Men',
+    universe: 'Marvel',
+    description_en:
+      'POWER: Choose an adjacent friendly character with the X-Men team ability. Heal that character 1 click and deal this character 1 unavoidable damage.',
+    description_es:
+      'POWER: Elige un personaje aliado adyacente con la Team Ability X-Men. Cura 1 clic a ese aliado e inflige 1 de daño inevitable a este personaje.',
+  },
+  {
+    id: 'spider-man',
+    name_en: 'Spider-Man',
+    name_es: 'Spider-Man',
+    universe: 'Marvel',
+    description_en: 'Wild Card: This character can copy a copiable team ability possessed by a friendly character.',
+    description_es:
+      'Wild Card: este personaje puede copiar una Team Ability copiable que posea otro personaje aliado.',
+  },
+  {
+    id: 'mystics',
+    name_en: 'Mystics',
+    name_es: 'Mystics (Místicos)',
+    universe: 'Generic',
+    uncopyable: true,
+    description_en:
+      'Each time this character takes damage from an opposing character\'s attack, after resolutions deal the attacker 1 penetrating damage.',
+    description_es:
+      'Cada vez que este personaje recibe daño de un ataque rival, después de resolver la acción inflige 1 de daño penetrante al atacante.',
+  },
+  {
+    id: 'power-cosmic',
+    name_en: 'Power Cosmic',
+    name_es: 'Power Cosmic (Poder Cósmico)',
+    universe: 'Marvel',
+    uncopyable: true,
+    description_en: 'Willpower. SAFEGUARD: Outwit.',
+    description_es: 'Otorga Fuerza de Voluntad (Willpower) y SAFEGUARD: Outwit (no le pueden anular poderes).',
+  },
+  {
+    id: 'quintessence',
+    name_en: 'Quintessence',
+    name_es: 'Quintessence (Quintaesencia)',
+    universe: 'DC',
+    uncopyable: true,
+    description_en: 'Willpower. SAFEGUARD: Outwit.',
+    description_es: 'Otorga Fuerza de Voluntad (Willpower) y SAFEGUARD: Outwit.',
+  },
+  {
+    id: 'batman-ally',
+    name_en: 'Batman Ally',
+    name_es: 'Batman Ally (Aliado de Batman)',
+    universe: 'DC',
+    description_en: 'This character can use Stealth.',
+    description_es: 'Este personaje puede usar Sigilo (Stealth).',
+  },
+  {
+    id: 'batman-enemy',
+    name_en: 'Batman Enemy',
+    name_es: 'Batman Enemy (Enemigo de Batman)',
+    universe: 'DC',
+    description_en:
+      'When making an attack, this character may replace its attack value with the unmodified attack value of an adjacent friendly character.',
+    description_es:
+      'Al atacar, puede reemplazar su valor de Ataque por el valor de Ataque sin modificar de un aliado adyacente.',
+  },
+  {
+    id: 'justice-league',
+    name_en: 'Justice League',
+    name_es: 'Justice League (Liga de la Justicia)',
+    universe: 'DC',
+    description_en: 'When this character is given a MOVE action, modify speed +1.',
+    description_es: 'Cuando este personaje realiza una acción MOVE, modifica su Velocidad +1.',
+  },
+  {
+    id: 'superman-ally',
+    name_en: 'Superman Ally',
+    name_es: 'Superman Ally (Aliado de Superman)',
+    universe: 'DC',
+    description_en: 'Improved Targeting: Hindering.',
+    description_es: 'Puntería Mejorada: ignora terreno difícil (Hindering) al trazar línea de visión.',
+  },
+  {
+    id: 'shield',
+    name_en: 'S.H.I.E.L.D.',
+    name_es: 'S.H.I.E.L.D.',
+    universe: 'Marvel',
+    description_en:
+      'Adjacent friendly characters modify range +1. POWER: Choose an adjacent friendly character; it modifies damage +1 for range attacks this turn.',
+    description_es:
+      'Los aliados adyacentes tienen +1 Rango. POWER: un aliado adyacente modifica +1 su Daño en ataques a distancia este turno.',
+  },
+  {
+    id: 'hydra',
+    name_en: 'Hydra',
+    name_es: 'Hydra',
+    universe: 'Marvel',
+    description_en:
+      'When an adjacent friendly character makes a range attack, modify the target\'s defense -1.',
+    description_es:
+      'Cuando un personaje aliado adyacente realiza un ataque a distancia, reduce en -1 la Defensa del objetivo.',
+  },
+  {
+    id: 'police',
+    name_en: 'Police',
+    name_es: 'Police (Policía)',
+    universe: 'Generic',
+    description_en:
+      'When an adjacent friendly character makes a range attack, modify the target\'s defense -1.',
+    description_es:
+      'Cuando un personaje aliado adyacente realiza un ataque a distancia, reduce en -1 la Defensa del objetivo.',
+  },
+  {
+    id: 'underworld',
+    name_en: 'Underworld',
+    name_es: 'Underworld (Inframundo)',
+    universe: 'Generic',
+    description_en:
+      'This character may carry 1 friendly character of equal or fewer points that also has the Underworld team ability.',
+    description_es:
+      'Puede transportar (Carry) 1 personaje aliado de igual o menor puntaje que también tenga la Team Ability Underworld.',
+  },
+  {
+    id: 'masters-of-evil',
+    name_en: 'Masters of Evil',
+    name_es: 'Masters of Evil (Amos del Mal)',
+    universe: 'Marvel',
+    description_en: 'When this character hits with a close attack, after resolutions deal 1 penetrating damage if the target has an action token.',
+    description_es: 'Al impactar en cuerpo a cuerpo contra un objetivo con fichas de acción, inflige presión adicional según la versión del set.',
+  },
+  {
+    id: 'sinister-syndicate',
+    name_en: 'Sinister Syndicate',
+    name_es: 'Sinister Syndicate (Sindicato Siniestro)',
+    universe: 'Marvel',
+    description_en:
+      'This character may replace its attack value with the unmodified attack value of an adjacent friendly character with this team ability.',
+    description_es:
+      'Puede reemplazar su valor de Ataque por el Ataque impreso de un aliado adyacente con esta misma Team Ability.',
+  },
+  {
+    id: 'fantastic-four',
+    name_en: 'Fantastic Four',
+    name_es: 'Fantastic Four (Cuatro Fantásticos)',
+    universe: 'Marvel',
+    description_en:
+      'When a friendly character with this team ability is KO\'d, heal all other friendly characters with this team ability 1 click.',
+    description_es:
+      'Cuando un personaje aliado con esta Team Ability queda KO, cura 1 clic a todos los demás aliados con Fantastic Four.',
+  },
+  {
+    id: 'guardians-of-the-galaxy',
+    name_en: 'Guardians of the Galaxy',
+    name_es: 'Guardians of the Galaxy (Guardianes de la Galaxia)',
+    universe: 'Marvel',
+    description_en: 'Improved Targeting: Hindering.',
+    description_es: 'Puntería Mejorada: ignora terreno difícil (Hindering) al trazar línea de visión.',
+  },
+  {
+    id: 'team-player',
+    name_en: 'Team Player',
+    name_es: 'Team Player (Jugador de Equipo)',
+    universe: 'Generic',
+    description_en: 'Wild Card: Can copy any copiable team ability on your force.',
+    description_es: 'Wild Card: puede copiar cualquier Team Ability copiable de un personaje aliado.',
+  },
+];

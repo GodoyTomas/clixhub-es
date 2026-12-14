@@ -145,6 +145,7 @@ alter table public.units enable row level security;
 alter table public.pac_powers enable row level security;
 alter table public.rules_sections enable row level security;
 alter table public.translations_cache enable row level security;
+alter table public.saved_teams enable row level security;
 alter table public.sync_logs enable row level security;
 
 drop policy if exists "Lectura pública expansions" on public.expansions;

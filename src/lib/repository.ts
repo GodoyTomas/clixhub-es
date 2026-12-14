@@ -255,13 +255,16 @@ export async function searchUnits(filters: UnitSearchFilters = {}): Promise<Unit
 export async function getUnitById(id: string): Promise<Unit | null> {
   const sb = getSupabaseClient();
   if (sb) {
-    const { data, error } = await sb
+    const byId = await sb.from('units').select('*').eq('id', id).limit(1).maybeSingle();
+    if (!byId.error && byId.data) return byId.data as Unit;
+
+    const byCode = await sb
       .from('units')
       .select('*')
-      .or(`id.eq.${id},unit_code.ilike.${id}`)
+      .ilike('unit_code', id)
       .limit(1)
       .maybeSingle();
-    if (!error && data) return data as Unit;
+    if (!byCode.error && byCode.data) return byCode.data as Unit;
   }
 
   // Try real live HCUnits detail API first (works for ALL 339 expansions!)
@@ -319,8 +322,14 @@ export async function getRulesData(): Promise<{
   };
 }
 
-export async function getSyncStatus(): Promise<SyncStatusInfo> {
-  const [expansions, units] = await Promise.all([getExpansions(), getAllUnits()]);
+export async function getSyncStatus(preloaded?: {
+  expansions?: Expansion[];
+  units?: Unit[];
+}): Promise<SyncStatusInfo> {
+  const [expansions, units] = await Promise.all([
+    preloaded?.expansions ? Promise.resolve(preloaded.expansions) : getExpansions(),
+    preloaded?.units ? Promise.resolve(preloaded.units) : getAllUnits(),
+  ]);
   const mode = isSupabaseConfigured() ? 'supabase' : 'local';
   const translatorMode = process.env.GEMINI_API_KEY ? 'gemini+cache' : 'glossary-local';
 

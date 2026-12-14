@@ -8,4 +8,5 @@ npm-debug.log*
 .DS_Store
 *.tsbuildinfo
 next-env.d.ts
-data/
+/data/
+workspace.code-workspace

@@ -16,7 +16,7 @@ export async function POST(request: NextRequest) {
   const secret = process.env.SYNC_SECRET_TOKEN;
   const authHeader = request.headers.get('authorization');
 
-  if (secret && authHeader !== `Bearer ${secret}`) {
+  if (!secret || authHeader !== `Bearer ${secret}`) {
     return NextResponse.json({ error: 'No autorizado' }, { status: 401 });
   }
 

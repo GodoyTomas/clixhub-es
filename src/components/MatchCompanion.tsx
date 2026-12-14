@@ -88,8 +88,10 @@ export function MatchCompanion({ units }: MatchCompanionProps) {
     };
   }, [matchSession, detailedUnits]);
 
+  const hasActiveSession = Boolean(matchSession);
+
   useEffect(() => {
-    if (!timerRunning || !matchSession) return;
+    if (!timerRunning || !hasActiveSession) return;
     const id = setInterval(() => {
       updateMatchSession((prev) => ({
         ...prev,
@@ -97,7 +99,7 @@ export function MatchCompanion({ units }: MatchCompanionProps) {
       }));
     }, 1000);
     return () => clearInterval(id);
-  }, [timerRunning, matchSession, updateMatchSession]);
+  }, [timerRunning, hasActiveSession, updateMatchSession]);
 
   const filteredPac = useMemo(() => {
     const q = pacSearch.trim().toLowerCase();
