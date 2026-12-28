@@ -1,6 +1,6 @@
 'use client';
 
-import React, { useEffect, useMemo, useState } from 'react';
+import React, { useEffect, useMemo, useRef, useState } from 'react';
 import Link from 'next/link';
 import {
   ArrowLeft,
@@ -25,6 +25,8 @@ export function UnitComparator() {
     compareUnitIds,
     toggleCompareUnit,
     clearCompareUnits,
+    customUnits,
+    getLocalUnit,
     offlineUnitCache,
     cacheUnitOffline,
     customPhotos,
@@ -35,24 +37,37 @@ export function UnitComparator() {
   const [searchQuery, setSearchQuery] = useState('');
   const [searchResults, setSearchResults] = useState<Unit[]>([]);
   const [searching, setSearching] = useState(false);
+  const attemptedFetchRef = useRef<Set<string>>(new Set());
 
-  // Fetch full details for selected compare units
+  // Fetch full details for selected compare units (guarded against infinite loops!)
   useEffect(() => {
-    const missing = compareUnitIds.filter(
-      (id) => !loadedUnits[id]?.dial?.length && !offlineUnitCache[id]?.dial?.length
-    );
+    const missing = compareUnitIds.filter((id) => {
+      if (attemptedFetchRef.current.has(id)) return false;
+      const local = getLocalUnit(id);
+      if (local?.dial?.length) return false;
+      if (loadedUnits[id]?.dial?.length) return false;
+      return true;
+    });
     if (missing.length === 0) return;
+
+    for (const id of missing) attemptedFetchRef.current.add(id);
 
     let cancelled = false;
     setLoading(true);
-    Promise.all(missing.map((id) => clientFetchUnitDetail(id).catch(() => null)))
+    Promise.all(
+      missing.map((id) =>
+        clientFetchUnitDetail(id)
+          .then((u) => (u ? ([id, u] as const) : null))
+          .catch(() => null)
+      )
+    )
       .then((results) => {
         if (cancelled) return;
         const map: Record<string, Unit> = {};
-        for (const u of results) {
-          if (u) {
-            map[u.id] = u;
-            cacheUnitOffline(u);
+        for (const item of results) {
+          if (item) {
+            map[item[0]] = item[1];
+            cacheUnitOffline(item[1]);
           }
         }
         if (Object.keys(map).length > 0) {
@@ -66,7 +81,7 @@ export function UnitComparator() {
     return () => {
       cancelled = true;
     };
-  }, [compareUnitIds, loadedUnits, offlineUnitCache, cacheUnitOffline]);
+  }, [compareUnitIds, loadedUnits, getLocalUnit, cacheUnitOffline]);
 
   // Quick search to pick units directly inside /compare
   useEffect(() => {
@@ -82,7 +97,12 @@ export function UnitComparator() {
       clientSearchGlobalUnits({ q: trimmed }, controller.signal)
         .then((d) => {
           if (!cancelled && Array.isArray(d.units)) {
-            setSearchResults(d.units.slice(0, 12));
+            const qLower = trimmed.toLowerCase();
+            const customMatches = customUnits.filter(
+              (u) =>
+                u.name.toLowerCase().includes(qLower) || u.unit_code.toLowerCase().includes(qLower)
+            );
+            setSearchResults([...customMatches, ...d.units].slice(0, 12));
           }
         })
         .catch(() => {})
@@ -96,13 +116,13 @@ export function UnitComparator() {
       clearTimeout(timer);
       controller.abort();
     };
-  }, [searchQuery]);
+  }, [searchQuery, customUnits]);
 
   const unitsToCompare: Unit[] = useMemo(() => {
     return compareUnitIds
-      .map((id) => loadedUnits[id] ?? offlineUnitCache[id])
+      .map((id) => loadedUnits[id] ?? getLocalUnit(id) ?? offlineUnitCache[id])
       .filter((u): u is Unit => Boolean(u));
-  }, [compareUnitIds, loadedUnits, offlineUnitCache]);
+  }, [compareUnitIds, loadedUnits, getLocalUnit, offlineUnitCache]);
 
   const sharedKeywords = useMemo(() => {
     if (unitsToCompare.length < 2) return [];

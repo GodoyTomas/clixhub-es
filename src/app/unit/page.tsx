@@ -1,6 +1,6 @@
 'use client';
 
-import React, { Suspense, useEffect, useState } from 'react';
+import React, { Suspense, useEffect, useRef, useState } from 'react';
 import Link from 'next/link';
 import { useSearchParams } from 'next/navigation';
 import { ArrowLeft, Loader2 } from 'lucide-react';
@@ -12,26 +12,35 @@ import { UnitDetailView } from '@/components/UnitDetailView';
 function UnitDetailLoader() {
   const searchParams = useSearchParams();
   const id = searchParams.get('id') ?? '';
-  const { offlineUnitCache, cacheUnitOffline } = useApp();
+  const { hydrated, getLocalUnit, cacheUnitOffline } = useApp();
 
-  const cached = id ? offlineUnitCache[id] ?? null : null;
-  const [unit, setUnit] = useState<Unit | null>(cached);
-  const [loading, setLoading] = useState<boolean>(Boolean(id && !cached));
+  const [unit, setUnit] = useState<Unit | null>(null);
+  const [loading, setLoading] = useState<boolean>(true);
   const [notFoundError, setNotFoundError] = useState(false);
+  const fetchedIdRef = useRef<string | null>(null);
 
   useEffect(() => {
+    if (!hydrated) return;
+
     if (!id) {
+      setUnit(null);
       setLoading(false);
       setNotFoundError(true);
       return;
     }
 
-    if (offlineUnitCache[id]?.dial?.length) {
-      setUnit(offlineUnitCache[id]);
+    const local = getLocalUnit(id);
+    if (local && local.dial.length > 0) {
+      setUnit(local);
       setLoading(false);
       setNotFoundError(false);
       return;
     }
+
+    // Avoid duplicate fetch loops for the same id
+    const normalizedId = id.toLowerCase();
+    if (fetchedIdRef.current === normalizedId) return;
+    fetchedIdRef.current = normalizedId;
 
     let cancelled = false;
     setLoading(true);
@@ -54,7 +63,7 @@ function UnitDetailLoader() {
     return () => {
       cancelled = true;
     };
-  }, [id, offlineUnitCache, cacheUnitOffline]);
+  }, [hydrated, id, getLocalUnit, cacheUnitOffline]);
 
   if (loading && !unit) {
     return (
@@ -70,7 +79,7 @@ function UnitDetailLoader() {
       <div className="max-w-md mx-auto py-14 text-center space-y-4">
         <p className="text-xl font-black text-white">No se pudo cargar la figura</p>
         <p className="text-sm text-slate-400">
-          Verificá tu conexión a internet o elegí una figura guardada en tu equipo offline.
+          Verificá tu conexión a internet o elegí una figura emulada o guardada en tu equipo offline.
         </p>
         <Link
           href="/"

@@ -94,6 +94,7 @@ export function inferUniverse(setId: string, name: string): Universe {
   const s = `${setId} ${name}`.toLowerCase();
   if (
     s.includes('dc') ||
+    s.includes('wkd') ||
     s.includes('batman') ||
     s.includes('gotham') ||
     s.includes('superman') ||
@@ -278,8 +279,14 @@ export function normalizeHcListItem(item: HcUnitsListItem, setName: string): Uni
       ? item.point_values
       : [{ point_value: 50, click_number: 1, powers: [], combat_symbols: [] }];
 
-  const pointValues = pvs.map((p) => Number(p.point_value) || 0).filter((n) => n > 0);
-  const startingLines = pvs.map((p) => Number(p.click_number) || 1);
+  const paired = pvs
+    .map((p) => ({
+      pts: Number(p.point_value) || 0,
+      click: Math.max(1, Number(p.click_number) || 1),
+    }))
+    .filter((entry) => entry.pts > 0);
+  const pointValues = paired.length > 0 ? paired.map((e) => e.pts) : [50];
+  const startingLines = paired.length > 0 ? paired.map((e) => e.click) : [1];
   const firstPv = pvs[0];
   const allPowers = Array.from(new Set(pvs.flatMap((p) => p.powers ?? []))).filter((id) =>
     Boolean(PAC_BY_ID[id])
@@ -314,6 +321,15 @@ export function normalizeHcListItem(item: HcUnitsListItem, setName: string): Uni
     source_url: `https://hcunits.net/units/${item.id}/`,
     updated_at: item.release_date ?? '2026-01-01',
   };
+}
+
+function parseStartingLineColor(raw?: string): DialClick['starting_line'] {
+  if (!raw) return undefined;
+  const v = raw.toLowerCase();
+  if (v === 'green' || v === 'orange' || v === 'blue' || v === 'red') {
+    return v;
+  }
+  return 'green';
 }
 
 export function normalizeHcDetail(detail: HcUnitsDetail, setName: string): Unit {
@@ -435,7 +451,7 @@ export function normalizeHcDetail(detail: HcUnitsDetail, setName: string): Unit 
 
     return {
       click: d.click_number,
-      starting_line: d.starting_line ? 'green' : undefined,
+      starting_line: parseStartingLineColor(d.starting_line),
       is_stop_click: isStop,
       speed: speedCell,
       attack: attackCell,

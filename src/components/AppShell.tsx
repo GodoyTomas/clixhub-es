@@ -6,6 +6,7 @@ import { usePathname } from 'next/navigation';
 import {
   BookOpen,
   Copy,
+  Cpu,
   Download,
   HardDriveDownload,
   HardDriveUpload,
@@ -32,6 +33,7 @@ interface BeforeInstallPromptEvent extends Event {
 
 const NAV_ITEMS = [
   { href: '/', label: 'Unidades', icon: Search },
+  { href: '/emulator', label: 'Emulador', icon: Cpu },
   { href: '/teams', label: 'Equipos', icon: Users },
   { href: '/play', label: 'Partida', icon: Swords },
   { href: '/rules', label: 'Reglas & PAC', icon: BookOpen },
@@ -48,6 +50,7 @@ export function AppShell({ children }: { children: React.ReactNode }) {
     toast,
     showToast,
     teams,
+    customUnits,
     ownedUnitIds,
     favoriteUnitIds,
     offlineUnitCache,
@@ -168,8 +171,26 @@ export function AppShell({ children }: { children: React.ReactNode }) {
   };
 
   const applySwUpdate = () => {
-    if (swUpdateWaiting) {
+    if (swUpdateWaiting && 'serviceWorker' in navigator) {
+      let reloaded = false;
+      navigator.serviceWorker.addEventListener(
+        'controllerchange',
+        () => {
+          if (!reloaded) {
+            reloaded = true;
+            window.location.reload();
+          }
+        },
+        { once: true }
+      );
       swUpdateWaiting.postMessage({ type: 'SKIP_WAITING' });
+      setTimeout(() => {
+        if (!reloaded) {
+          reloaded = true;
+          window.location.reload();
+        }
+      }, 1500);
+      return;
     }
     window.location.reload();
   };
@@ -368,22 +389,22 @@ export function AppShell({ children }: { children: React.ReactNode }) {
 
       {/* Mobile Native-Style Bottom Tab Bar */}
       <nav className="md:hidden fixed bottom-0 inset-x-0 z-40 border-t border-surface-700/90 bg-surface-950/95 backdrop-blur-lg safe-bottom">
-        <div className="grid grid-cols-5 h-16">
+        <div className="grid grid-cols-6 h-16">
           {NAV_ITEMS.map(({ href, label, icon: Icon }) => {
             const active =
               href === '/'
-                ? pathname === '/' || pathname.startsWith('/units/') || pathname.startsWith('/compare')
+                ? pathname === '/' || pathname.startsWith('/unit') || pathname.startsWith('/compare')
                 : pathname.startsWith(href);
             return (
               <Link
                 key={href}
                 href={href}
-                className={`flex flex-col items-center justify-center gap-1 text-[11px] font-semibold transition ${
+                className={`flex flex-col items-center justify-center gap-1 text-[10px] font-semibold transition ${
                   active ? 'text-sky-400' : 'text-slate-400 hover:text-slate-200'
                 }`}
               >
-                <Icon className={`w-5 h-5 ${active ? 'scale-110' : ''}`} />
-                <span className="truncate max-w-[68px]">{label.split(' ')[0]}</span>
+                <Icon className={`w-4 h-4 ${active ? 'scale-110' : ''}`} />
+                <span className="truncate max-w-[58px]">{label.split(' ')[0]}</span>
               </Link>
             );
           })}
@@ -415,20 +436,24 @@ export function AppShell({ children }: { children: React.ReactNode }) {
             </div>
 
             {/* Summary Stats */}
-            <div className="grid grid-cols-3 gap-2 text-center">
-              <div className="p-2.5 rounded-xl bg-surface-950 border border-surface-800">
+            <div className="grid grid-cols-4 gap-2 text-center">
+              <div className="p-2 rounded-xl bg-surface-950 border border-surface-800">
                 <p className="text-lg font-mono font-black text-sky-300">{teams.length}</p>
                 <p className="text-[10px] uppercase text-slate-400 font-bold">Equipos</p>
               </div>
-              <div className="p-2.5 rounded-xl bg-surface-950 border border-surface-800">
+              <div className="p-2 rounded-xl bg-surface-950 border border-surface-800">
+                <p className="text-lg font-mono font-black text-purple-300">{customUnits.length}</p>
+                <p className="text-[10px] uppercase text-slate-400 font-bold">Emuladas</p>
+              </div>
+              <div className="p-2 rounded-xl bg-surface-950 border border-surface-800">
                 <p className="text-lg font-mono font-black text-emerald-300">{ownedUnitIds.length}</p>
                 <p className="text-[10px] uppercase text-slate-400 font-bold">Maletín</p>
               </div>
-              <div className="p-2.5 rounded-xl bg-surface-950 border border-surface-800">
+              <div className="p-2 rounded-xl bg-surface-950 border border-surface-800">
                 <p className="text-lg font-mono font-black text-amber-300">
                   {Object.keys(offlineUnitCache).length}
                 </p>
-                <p className="text-[10px] uppercase text-slate-400 font-bold">Diales Offline</p>
+                <p className="text-[10px] uppercase text-slate-400 font-bold">Offline</p>
               </div>
             </div>
 

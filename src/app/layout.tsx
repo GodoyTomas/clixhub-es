@@ -13,7 +13,7 @@ export const metadata: Metadata = {
     template: '%s · ClixHub ES',
   },
   description:
-    'App PWA rápida e instalable para jugar HeroClix en español: 339 expansiones, fotos reales, dial interactivo con STOP, dados, traductor híbrido, armador de equipos, asistente de partida y reglamento.',
+    'App PWA y APK Android para jugar HeroClix en español: 339 expansiones, fotos reales, emulador de figuras, dial interactivo con STOP, dados multi-tamaño, traductor offline, armador de equipos, partida 2 jugadores paso a paso y reglamento PAC.',
   manifest: '/manifest.json',
   applicationName: 'ClixHub ES',
   icons: {

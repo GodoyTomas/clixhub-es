@@ -25,13 +25,31 @@ function stashServerRoutes() {
   }
 }
 
+let restored = false;
 function restoreServerRoutes() {
+  if (restored) return;
+  restored = true;
   for (const r of routesToStash) {
     if (fs.existsSync(r.to)) {
-      fs.renameSync(r.to, r.from);
+      if (!fs.existsSync(r.from)) {
+        fs.renameSync(r.to, r.from);
+      }
     }
   }
   ensureCleanTmp();
+}
+
+// Recover if a previous build crashed before restoring
+if (fs.existsSync(tmpDir)) {
+  restoreServerRoutes();
+  restored = false;
+}
+
+for (const sig of ['SIGINT', 'SIGTERM', 'SIGHUP']) {
+  process.on(sig, () => {
+    restoreServerRoutes();
+    process.exit(130);
+  });
 }
 
 let failed = false;

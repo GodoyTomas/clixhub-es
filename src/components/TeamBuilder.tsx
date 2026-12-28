@@ -23,7 +23,7 @@ import {
 } from 'lucide-react';
 import { useApp } from '@/context/AppContext';
 import { clientFetchFeaturedUnits, clientSearchGlobalUnits } from '@/lib/catalog-client';
-import { calculateThemeTeam } from '@/lib/match-rules';
+import { calculateThemeTeam, POINT_LIMIT_OPTIONS } from '@/lib/match-rules';
 import { decodeSharedTeam, encodeSharedTeam } from '@/lib/team-share';
 import { FormatLegality, Unit } from '@/types/heroclix';
 
@@ -47,6 +47,7 @@ export function TeamBuilder({ units }: TeamBuilderProps) {
     startMatchFromTeam,
     showToast,
     customPhotos,
+    customUnits,
     ownedUnitIds,
     cacheTeamUnitsOffline,
     isTeamCachedOffline,
@@ -57,6 +58,8 @@ export function TeamBuilder({ units }: TeamBuilderProps) {
   const [newFormat, setNewFormat] = useState<FormatLegality>('Modern');
   const [pickerQuery, setPickerQuery] = useState('');
   const [pickerOnlyOwned, setPickerOnlyOwned] = useState(false);
+  const [pickerOnlyCustom, setPickerOnlyCustom] = useState(false);
+  const [pointLimitDraft, setPointLimitDraft] = useState<string>('300');
   const [liveFeaturedUnits, setLiveFeaturedUnits] = useState<Unit[]>(units);
   const [pickerRemoteUnits, setPickerRemoteUnits] = useState<Unit[] | null>(null);
   const [suggestMode, setSuggestMode] = useState(false);
@@ -146,13 +149,16 @@ export function TeamBuilder({ units }: TeamBuilderProps) {
   // Format legality check for members
   const illegalMembers = useMemo(() => {
     if (!activeTeam) return [];
-    const unitLookup = new Map(units.map((u) => [u.id, u]));
+    const unitLookup = new Map<string, Unit>();
+    for (const u of units) unitLookup.set(u.id, u);
+    for (const u of liveFeaturedUnits) unitLookup.set(u.id, u);
+    for (const u of customUnits) unitLookup.set(u.id, u);
     return activeTeam.members.filter((m) => {
       const fmts = m.formats ?? unitLookup.get(m.unitId)?.formats;
       if (!fmts || fmts.length === 0) return false;
       return !fmts.includes(activeTeam.format);
     });
-  }, [activeTeam, units]);
+  }, [activeTeam, units, liveFeaturedUnits, customUnits]);
 
   const handleSuggestRemaining = async () => {
     if (!activeTeam || remainingPoints <= 0) return;
@@ -180,16 +186,27 @@ export function TeamBuilder({ units }: TeamBuilderProps) {
     }
   };
 
-  // Reset suggestion mode when switching teams
+  // Reset suggestion mode and sync pointLimit draft when switching teams
   useEffect(() => {
     setSuggestMode(false);
     setSuggestedUnits(null);
-  }, [activeTeam?.id]);
+    if (activeTeam) {
+      setPointLimitDraft(String(activeTeam.pointLimit));
+    }
+  }, [activeTeam?.id, activeTeam?.pointLimit]);
 
   const pickerUnits = useMemo(() => {
-    const source = suggestMode && suggestedUnits ? suggestedUnits : pickerRemoteUnits ?? liveFeaturedUnits;
+    const baseSource =
+      suggestMode && suggestedUnits
+        ? suggestedUnits
+        : pickerRemoteUnits ?? liveFeaturedUnits;
+    const seen = new Set(customUnits.map((u) => u.id));
+    const source = pickerOnlyCustom
+      ? customUnits
+      : [...customUnits, ...baseSource.filter((u) => !seen.has(u.id))];
     const q = pickerQuery.trim().toLowerCase();
     return source.filter((u) => {
+      if (pickerOnlyCustom && !u.is_custom) return false;
       if (pickerOnlyOwned && !ownedUnitIds.includes(u.id)) return false;
       if (suggestMode && remainingPoints > 0) {
         if (!u.point_values.some((p) => p <= remainingPoints)) return false;
@@ -198,7 +215,7 @@ export function TeamBuilder({ units }: TeamBuilderProps) {
         }
       }
       if (activeTeam && !u.formats.includes(activeTeam.format)) {
-        if (!q) return false;
+        if (!q && !u.is_custom) return false;
       }
       if (!q) return true;
       const nameLower = u.name.toLowerCase();
@@ -212,11 +229,13 @@ export function TeamBuilder({ units }: TeamBuilderProps) {
     liveFeaturedUnits,
     pickerRemoteUnits,
     suggestedUnits,
+    customUnits,
     suggestMode,
     remainingPoints,
     themeKeywordTarget,
     pickerQuery,
     pickerOnlyOwned,
+    pickerOnlyCustom,
     ownedUnitIds,
     activeTeam,
   ]);
@@ -303,11 +322,11 @@ export function TeamBuilder({ units }: TeamBuilderProps) {
             onChange={(e) => setNewPointLimit(Number(e.target.value))}
             className="sm:col-span-2 bg-surface-950 border border-surface-700 rounded-xl px-3 py-2.5 text-sm text-white font-mono"
           >
-            <option value={300}>300 pts</option>
-            <option value={400}>400 pts</option>
-            <option value={500}>500 pts</option>
-            <option value={600}>600 pts</option>
-            <option value={1000}>1000 pts</option>
+            {POINT_LIMIT_OPTIONS.map((pts) => (
+              <option key={pts} value={pts}>
+                {pts} pts
+              </option>
+            ))}
           </select>
           <select
             value={newFormat}
@@ -385,11 +404,22 @@ export function TeamBuilder({ units }: TeamBuilderProps) {
                   <input
                     type="number"
                     step={50}
-                    min={100}
-                    value={activeTeam.pointLimit}
-                    onChange={(e) =>
-                      updateTeamMeta(activeTeam.id, { pointLimit: Number(e.target.value) || 300 })
-                    }
+                    min={50}
+                    max={5000}
+                    value={pointLimitDraft}
+                    onChange={(e) => {
+                      setPointLimitDraft(e.target.value);
+                      const parsed = Number(e.target.value);
+                      if (parsed >= 50 && parsed <= 5000) {
+                        updateTeamMeta(activeTeam.id, { pointLimit: parsed });
+                      }
+                    }}
+                    onBlur={() => {
+                      const parsed = Number(pointLimitDraft);
+                      const safe = parsed >= 50 && parsed <= 5000 ? parsed : 300;
+                      setPointLimitDraft(String(safe));
+                      updateTeamMeta(activeTeam.id, { pointLimit: safe });
+                    }}
                     className="w-20 bg-surface-950 border border-surface-700 rounded-md px-2 py-0.5 text-slate-200 font-mono"
                   />
                   <span>pts</span>
@@ -576,18 +606,31 @@ export function TeamBuilder({ units }: TeamBuilderProps) {
               <h2 className="font-black text-sm uppercase tracking-wider text-sky-400">
                 Agregar Figuras ({activeTeam.format})
               </h2>
-              <button
-                type="button"
-                onClick={() => setPickerOnlyOwned((v) => !v)}
-                className={`inline-flex items-center gap-1 px-2.5 py-1 rounded-lg border text-[11px] font-bold transition ${
-                  pickerOnlyOwned
-                    ? 'bg-emerald-500/20 border-emerald-400 text-emerald-200'
-                    : 'bg-surface-950 border-surface-700 text-slate-400 hover:text-white'
-                }`}
-              >
-                <Briefcase className="w-3 h-3" />
-                Mi Maletín ({ownedUnitIds.length})
-              </button>
+              <div className="flex items-center gap-1.5">
+                <button
+                  type="button"
+                  onClick={() => setPickerOnlyCustom((v) => !v)}
+                  className={`inline-flex items-center gap-1 px-2.5 py-1 rounded-lg border text-[11px] font-bold transition ${
+                    pickerOnlyCustom
+                      ? 'bg-purple-500/20 border-purple-400 text-purple-200'
+                      : 'bg-surface-950 border-surface-700 text-slate-400 hover:text-white'
+                  }`}
+                >
+                  Emuladas ({customUnits.length})
+                </button>
+                <button
+                  type="button"
+                  onClick={() => setPickerOnlyOwned((v) => !v)}
+                  className={`inline-flex items-center gap-1 px-2.5 py-1 rounded-lg border text-[11px] font-bold transition ${
+                    pickerOnlyOwned
+                      ? 'bg-emerald-500/20 border-emerald-400 text-emerald-200'
+                      : 'bg-surface-950 border-surface-700 text-slate-400 hover:text-white'
+                  }`}
+                >
+                  <Briefcase className="w-3 h-3" />
+                  Maletín ({ownedUnitIds.length})
+                </button>
+              </div>
             </div>
 
             {/* Remaining Points Theme Assistant */}

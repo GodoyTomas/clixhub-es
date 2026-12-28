@@ -9,14 +9,31 @@ function escapeXml(str: string): string {
     .replace(/"/g, '&quot;');
 }
 
+const ALLOWED_IMAGE_HOSTS = new Set([
+  'storage.googleapis.com',
+  'hcunits.net',
+  'static.hcunits.net',
+  'wizkids.com',
+]);
+
+function isAllowedImageUrl(raw: string): boolean {
+  try {
+    const parsed = new URL(raw);
+    if (parsed.protocol !== 'https:') return false;
+    return ALLOWED_IMAGE_HOSTS.has(parsed.hostname.toLowerCase());
+  } catch {
+    return false;
+  }
+}
+
 export async function GET(
   _request: NextRequest,
   context: { params: { id: string } }
 ) {
   const unit = await getUnitById(context.params.id);
 
-  // If the unit has a real remote miniature PNG photo, proxy it cleanly
-  if (unit?.image_url && unit.image_url.startsWith('http')) {
+  // If the unit has a real remote miniature PNG photo on an allowlisted host, proxy it cleanly
+  if (unit?.image_url && isAllowedImageUrl(unit.image_url)) {
     try {
       const upstream = await fetch(unit.image_url, {
         headers: { 'User-Agent': 'ClixHubES-ImageProxy/1.0' },

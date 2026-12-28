@@ -42,6 +42,22 @@ export function UnitDetailView({ unit }: UnitDetailViewProps) {
   const [selectedTeamId, setSelectedTeamId] = useState<string>(activeTeamId ?? teams[0]?.id ?? '');
   const [selectedPointIdx, setSelectedPointIdx] = useState<number>(0);
 
+  // Sync selectedTeamId after hydration or team deletion
+  useEffect(() => {
+    if (teams.length === 0) {
+      setSelectedTeamId('');
+      return;
+    }
+    if (!teams.some((t) => t.id === selectedTeamId)) {
+      setSelectedTeamId(activeTeamId && teams.some((t) => t.id === activeTeamId) ? activeTeamId : teams[0].id);
+    }
+  }, [teams, activeTeamId, selectedTeamId]);
+
+  // Reset point selector when navigating to a different unit
+  useEffect(() => {
+    setSelectedPointIdx(0);
+  }, [unit.id]);
+
   // Cache viewed full unit dial for offline tabletop access
   useEffect(() => {
     cacheUnitOffline(unit);
@@ -230,7 +246,7 @@ export function UnitDetailView({ unit }: UnitDetailViewProps) {
                   className="w-full py-2.5 rounded-xl bg-emerald-500 hover:bg-emerald-400 text-slate-950 font-black text-xs flex items-center justify-center gap-1.5 transition"
                 >
                   <Plus className="w-4 h-4" />
-                  Agregar ({unit.point_values[selectedPointIdx]} pts) al Equipo
+                  Agregar ({unit.point_values[selectedPointIdx] ?? unit.point_values[0]} pts) al Equipo
                 </button>
               </div>
             )}

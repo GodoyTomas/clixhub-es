@@ -14,7 +14,7 @@ const HEROCLIX_GLOSSARY_RULES: Array<[RegExp, string]> = [
   [/\bCLOSE:/g, 'CLOSE (Ataque Cuerpo a Cuerpo):'],
   [/\bRANGE:/g, 'RANGE (Ataque a Distancia):'],
   [/\bMOVE:/g, 'MOVE (Acción de Movimiento):'],
-  [/\bSTOP\./g, 'STOP (detén el giro del dial).'],
+  [/\bSTOP([.,:—-]?)/g, 'STOP (detén el giro del dial)$1'],
   [/\bSAFEGUARD:/g, 'SAFEGUARD (Inmune a):'],
   [/\bPROTECTED:/g, 'PROTECTED (Protegido contra):'],
   [/\bAUTONOMOUS\b/g, 'AUTONOMOUS (no cuenta para tu total de acciones)'],
@@ -76,7 +76,7 @@ const HEROCLIX_GLOSSARY_RULES: Array<[RegExp, string]> = [
   [/\binstead of normal damage/gi, 'en lugar de daño normal'],
   [/\band given an action token/gi, 'y reciben 1 ficha de acción'],
   [/\bremove an action token from\b/gi, 'retira 1 ficha de acción de'],
-  [/\bgive (.+?) an action token\b/gi, 'coloca 1 ficha de acción a $1'],
+  [/\bgive ([^.;,\n]{1,60}?) an action token\b/gi, 'coloca 1 ficha de acción a $1'],
   [/\bpenetrating damage/gi, 'daño penetrante'],
   [/\bunavoidable damage/gi, 'daño inevitable'],
   [/\bnormal damage/gi, 'daño normal'],
@@ -126,9 +126,11 @@ const HEROCLIX_GLOSSARY_RULES: Array<[RegExp, string]> = [
   [/\bChoose\b/g, 'Elige'],
   [/\bchoose\b/g, 'elige'],
   [/\bWhen\b/g, 'Cuando'],
+  [/\bwhen\b/g, 'cuando'],
   [/\bIf\b/g, 'Si'],
-  [/\bor\b/g, 'o'],
-  [/\band\b/g, 'y'],
+  [/\bif\b/g, 'si'],
+  [/\bor\b/gi, 'o'],
+  [/\band\b/gi, 'y'],
 ];
 
 export function detectPacTerms(text: string): string[] {

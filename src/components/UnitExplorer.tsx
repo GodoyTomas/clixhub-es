@@ -5,6 +5,7 @@ import Link from 'next/link';
 import {
   ArrowLeftRight,
   Briefcase,
+  Cpu,
   Database,
   Filter,
   Loader2,
@@ -59,6 +60,7 @@ export function UnitExplorer({ initialUnits, expansions, syncStatus }: UnitExplo
     activeTeamId,
     addUnitToTeam,
     customPhotos,
+    customUnits,
     langMode,
     explorerState,
     setExplorerState,
@@ -81,6 +83,7 @@ export function UnitExplorer({ initialUnits, expansions, syncStatus }: UnitExplo
     maxPoints,
     onlyOwned,
     onlyFavorites,
+    onlyCustom,
     sortBy,
     showFilters,
     visibleCount,
@@ -108,7 +111,13 @@ export function UnitExplorer({ initialUnits, expansions, syncStatus }: UnitExplo
     };
   }, []);
 
-  const units = cachedUnits ?? featuredUnits;
+  const units = useMemo(() => {
+    const base = cachedUnits ?? featuredUnits;
+    if (onlyCustom) return customUnits;
+    if (selectedExpansion !== 'all' || customUnits.length === 0) return base;
+    const seen = new Set(customUnits.map((u) => u.id));
+    return [...customUnits, ...base.filter((u) => !seen.has(u.id))];
+  }, [cachedUnits, featuredUnits, customUnits, onlyCustom, selectedExpansion]);
 
   const setQuery = (val: string) =>
     setExplorerState((prev) => ({ ...prev, query: val, scrollY: 0 }));
@@ -128,6 +137,8 @@ export function UnitExplorer({ initialUnits, expansions, syncStatus }: UnitExplo
     setExplorerState((prev) => ({ ...prev, onlyOwned: !prev.onlyOwned, scrollY: 0 }));
   const toggleOnlyFavorites = () =>
     setExplorerState((prev) => ({ ...prev, onlyFavorites: !prev.onlyFavorites, scrollY: 0 }));
+  const toggleOnlyCustom = () =>
+    setExplorerState((prev) => ({ ...prev, onlyCustom: !prev.onlyCustom, scrollY: 0 }));
   const setSortBy = (val: 'name' | 'points_asc' | 'points_desc' | 'number') =>
     setExplorerState((prev) => ({ ...prev, sortBy: val }));
   const setShowFilters = (updater: (v: boolean) => boolean) =>
@@ -256,6 +267,7 @@ export function UnitExplorer({ initialUnits, expansions, syncStatus }: UnitExplo
     const maxPts = maxPoints ? Number(maxPoints) : null;
 
     const list = units.filter((u) => {
+      if (onlyCustom && !u.is_custom) return false;
       if (onlyOwned && !ownedUnitIds.includes(u.id)) return false;
       if (onlyFavorites && !favoriteUnitIds.includes(u.id)) return false;
       if (selectedUniverse !== 'all' && u.universe !== selectedUniverse) return false;
@@ -320,6 +332,7 @@ export function UnitExplorer({ initialUnits, expansions, syncStatus }: UnitExplo
     maxPoints,
     onlyOwned,
     onlyFavorites,
+    onlyCustom,
     ownedUnitIds,
     favoriteUnitIds,
     sortBy,
@@ -339,6 +352,7 @@ export function UnitExplorer({ initialUnits, expansions, syncStatus }: UnitExplo
     Boolean(maxPoints),
     onlyOwned,
     onlyFavorites,
+    onlyCustom,
   ].filter(Boolean).length;
 
   const resetFilters = () => {
@@ -464,6 +478,25 @@ export function UnitExplorer({ initialUnits, expansions, syncStatus }: UnitExplo
             <Star className={`w-3.5 h-3.5 ${onlyFavorites ? 'fill-current' : ''}`} />
             Favoritas ({favoriteUnitIds.length})
           </button>
+          <button
+            type="button"
+            onClick={toggleOnlyCustom}
+            className={`inline-flex items-center gap-1.5 px-3 py-1.5 rounded-xl border text-xs font-bold transition ${
+              onlyCustom
+                ? 'bg-purple-500/20 border-purple-400 text-purple-200'
+                : 'bg-surface-950/80 border-surface-700 text-slate-300 hover:border-slate-500'
+            }`}
+          >
+            <Cpu className="w-3.5 h-3.5" />
+            Emuladas ({customUnits.length})
+          </button>
+          <Link
+            href="/emulator"
+            className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-xl border bg-purple-600/20 hover:bg-purple-600/35 border-purple-500/40 text-purple-200 text-xs font-bold transition"
+          >
+            <Plus className="w-3.5 h-3.5" />
+            Emular Figura
+          </Link>
           <Link
             href="/compare"
             className={`inline-flex items-center gap-1.5 px-3 py-1.5 rounded-xl border text-xs font-bold transition ${
@@ -883,6 +916,25 @@ export function UnitExplorer({ initialUnits, expansions, syncStatus }: UnitExplo
             <ArrowLeftRight className="w-4 h-4 text-indigo-400" />
             Comparador: {compareUnitIds.length}/2 figuras
           </span>
+          <button
+            type="button"
+            onClick={toggleOnlyCustom}
+            className={`inline-flex items-center gap-1.5 px-3 py-1.5 rounded-xl border text-xs font-bold transition ${
+              onlyCustom
+                ? 'bg-purple-500/20 border-purple-400 text-purple-200'
+                : 'bg-surface-950/80 border-surface-700 text-slate-300 hover:border-slate-500'
+            }`}
+          >
+            <Cpu className="w-3.5 h-3.5" />
+            Emuladas ({customUnits.length})
+          </button>
+          <Link
+            href="/emulator"
+            className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-xl border bg-purple-600/20 hover:bg-purple-600/35 border-purple-500/40 text-purple-200 text-xs font-bold transition"
+          >
+            <Plus className="w-3.5 h-3.5" />
+            Emular Figura
+          </Link>
           <Link
             href="/compare"
             className="px-3 py-1.5 rounded-xl bg-indigo-500 hover:bg-indigo-400 text-white text-xs font-black transition"

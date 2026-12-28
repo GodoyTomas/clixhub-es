@@ -153,7 +153,12 @@ export async function searchUnits(filters: UnitSearchFilters = {}): Promise<Unit
     let queryBuilder = sb.from('units').select('*').limit(500);
     const trimmedQ = (filters.q ?? '').trim();
     if (trimmedQ) {
-      queryBuilder = queryBuilder.ilike('name', `%${trimmedQ}%`);
+      if (/\d/.test(trimmedQ)) {
+        const escaped = trimmedQ.replace(/[%_,()]/g, '');
+        queryBuilder = queryBuilder.or(`name.ilike.%${escaped}%,unit_code.ilike.%${escaped}%`);
+      } else {
+        queryBuilder = queryBuilder.ilike('name', `%${trimmedQ}%`);
+      }
     }
     if (filters.keyword && filters.keyword !== 'all') {
       queryBuilder = queryBuilder.contains('keywords', [filters.keyword]);

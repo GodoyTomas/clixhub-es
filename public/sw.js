@@ -1,10 +1,13 @@
-const CACHE_NAME = 'clixhub-es-v4';
+const CACHE_NAME = 'clixhub-es-v5';
 const CORE_ASSETS = [
   '/',
   '/teams',
   '/play',
   '/rules',
   '/compare',
+  '/translate',
+  '/emulator',
+  '/unit',
   '/offline',
   '/manifest.json',
   '/favicon.png',
@@ -16,9 +19,10 @@ const CORE_ASSETS = [
 
 self.addEventListener('install', (event) => {
   event.waitUntil(
-    caches.open(CACHE_NAME).then((cache) => cache.addAll(CORE_ASSETS)).catch(() => {})
+    caches.open(CACHE_NAME).then((cache) =>
+      Promise.allSettled(CORE_ASSETS.map((url) => cache.add(url)))
+    )
   );
-  self.skipWaiting();
 });
 
 self.addEventListener('activate', (event) => {
@@ -61,6 +65,12 @@ self.addEventListener('fetch', (event) => {
           caches.match(request).then((cached) => {
             if (cached) return cached;
             if (request.mode === 'navigate') {
+              // Allow /unit?id=... to serve cached /unit shell when offline
+              if (url.pathname === '/unit' || url.pathname === '/unit/') {
+                return caches
+                  .match('/unit', { ignoreSearch: true })
+                  .then((unitShell) => unitShell || caches.match('/offline') || caches.match('/'));
+              }
               return caches.match('/offline').then((off) => off || caches.match('/'));
             }
             return new Response(JSON.stringify({ error: 'Offline' }), {
@@ -84,7 +94,14 @@ self.addEventListener('fetch', (event) => {
           }
           return response;
         })
-        .catch(() => cached);
+        .catch(
+          () =>
+            cached ||
+            new Response('', {
+              status: 503,
+              statusText: 'Offline',
+            })
+        );
       return cached || fetchPromise;
     })
   );

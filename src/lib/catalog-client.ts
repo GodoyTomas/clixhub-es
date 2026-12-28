@@ -14,16 +14,85 @@ import {
 import { Expansion, FormatLegality, Unit } from '@/types/heroclix';
 
 let memSets: Expansion[] | null = null;
+let memFeaturedUnits: Unit[] | null = null;
 const memSetUnits = new Map<string, Unit[]>();
 const memUnitDetails = new Map<string, Unit>();
 let memGlobalUnits: Unit[] | null = null;
 let inflightGlobal: Promise<Unit[]> | null = null;
+let inflightWebCatalog: Promise<{ expansions: Expansion[]; units: Unit[] } | null> | null = null;
+
+const IDB_NAME = 'clixhub_es_cache_v1';
+const IDB_STORE = 'kv';
+const IDB_GLOBAL_KEY = 'global_units_index';
+const IDB_TTL_MS = 24 * 60 * 60 * 1000;
 
 export function isNativeMobileRuntime(): boolean {
   if (process.env.NEXT_PUBLIC_MOBILE_BUILD === '1') return true;
   if (typeof window === 'undefined') return false;
   const cap = (window as unknown as { Capacitor?: { isNativePlatform?: () => boolean } }).Capacitor;
   return Boolean(cap?.isNativePlatform?.());
+}
+
+async function idbGet<T>(key: string): Promise<T | null> {
+  if (typeof indexedDB === 'undefined') return null;
+  return new Promise((resolve) => {
+    try {
+      const req = indexedDB.open(IDB_NAME, 1);
+      req.onupgradeneeded = () => {
+        const db = req.result;
+        if (!db.objectStoreNames.contains(IDB_STORE)) {
+          db.createObjectStore(IDB_STORE);
+        }
+      };
+      req.onsuccess = () => {
+        const db = req.result;
+        const tx = db.transaction(IDB_STORE, 'readonly');
+        const getReq = tx.objectStore(IDB_STORE).get(key);
+        getReq.onsuccess = () => {
+          db.close();
+          resolve((getReq.result as T) ?? null);
+        };
+        getReq.onerror = () => {
+          db.close();
+          resolve(null);
+        };
+      };
+      req.onerror = () => resolve(null);
+    } catch {
+      resolve(null);
+    }
+  });
+}
+
+async function idbSet(key: string, value: unknown): Promise<void> {
+  if (typeof indexedDB === 'undefined') return;
+  return new Promise((resolve) => {
+    try {
+      const req = indexedDB.open(IDB_NAME, 1);
+      req.onupgradeneeded = () => {
+        const db = req.result;
+        if (!db.objectStoreNames.contains(IDB_STORE)) {
+          db.createObjectStore(IDB_STORE);
+        }
+      };
+      req.onsuccess = () => {
+        const db = req.result;
+        const tx = db.transaction(IDB_STORE, 'readwrite');
+        tx.objectStore(IDB_STORE).put(value, key);
+        tx.oncomplete = () => {
+          db.close();
+          resolve();
+        };
+        tx.onerror = () => {
+          db.close();
+          resolve();
+        };
+      };
+      req.onerror = () => resolve();
+    } catch {
+      resolve();
+    }
+  });
 }
 
 async function fetchJsonDirect<T>(url: string, signal?: AbortSignal): Promise<T | null> {
@@ -39,6 +108,29 @@ async function fetchJsonDirect<T>(url: string, signal?: AbortSignal): Promise<T 
   }
 }
 
+async function fetchWebCatalogOnce(): Promise<{ expansions: Expansion[]; units: Unit[] } | null> {
+  if (memSets && memFeaturedUnits) {
+    return { expansions: memSets, units: memFeaturedUnits };
+  }
+  if (inflightWebCatalog) return inflightWebCatalog;
+
+  inflightWebCatalog = (async () => {
+    try {
+      const data = await fetchJsonDirect<{ expansions?: Expansion[]; units?: Unit[] }>('/api/units');
+      if (!data) return null;
+      const expansions = data.expansions && data.expansions.length > 0 ? data.expansions : SEED_EXPANSIONS;
+      const units = data.units && data.units.length > 0 ? data.units : SEED_UNITS;
+      if (data.expansions && data.expansions.length > 0) memSets = data.expansions;
+      if (data.units && data.units.length > 0) memFeaturedUnits = data.units;
+      return { expansions, units };
+    } finally {
+      inflightWebCatalog = null;
+    }
+  })();
+
+  return inflightWebCatalog;
+}
+
 export async function clientFetchExpansions(): Promise<Expansion[]> {
   if (memSets && memSets.length > 0) return memSets;
 
@@ -51,12 +143,8 @@ export async function clientFetchExpansions(): Promise<Expansion[]> {
     return SEED_EXPANSIONS;
   }
 
-  const data = await fetchJsonDirect<{ expansions?: Expansion[] }>('/api/units');
-  if (data?.expansions && data.expansions.length > 0) {
-    memSets = data.expansions;
-    return memSets;
-  }
-  return SEED_EXPANSIONS;
+  const catalog = await fetchWebCatalogOnce();
+  return catalog?.expansions ?? SEED_EXPANSIONS;
 }
 
 export async function clientFetchUnitsByExpansion(setId: string): Promise<Unit[]> {
@@ -88,14 +176,20 @@ export async function clientFetchUnitsByExpansion(setId: string): Promise<Unit[]
 }
 
 export async function clientFetchFeaturedUnits(): Promise<Unit[]> {
+  if (memFeaturedUnits && memFeaturedUnits.length > 0) return memFeaturedUnits;
+
   if (isNativeMobileRuntime()) {
     const lists = await Promise.all(FEATURED_SET_IDS.map((id) => clientFetchUnitsByExpansion(id)));
     const combined = lists.flat();
-    return combined.length > 0 ? combined : SEED_UNITS;
+    if (combined.length > 0) {
+      memFeaturedUnits = combined;
+      return combined;
+    }
+    return SEED_UNITS;
   }
 
-  const data = await fetchJsonDirect<{ units?: Unit[] }>('/api/units');
-  return data?.units && data.units.length > 0 ? data.units : SEED_UNITS;
+  const catalog = await fetchWebCatalogOnce();
+  return catalog?.units ?? SEED_UNITS;
 }
 
 async function loadAllNativeUnits(): Promise<Unit[]> {
@@ -104,18 +198,37 @@ async function loadAllNativeUnits(): Promise<Unit[]> {
 
   inflightGlobal = (async () => {
     try {
+      const cached = await idbGet<{ savedAt: number; units: Unit[] }>(IDB_GLOBAL_KEY);
+      if (cached && Array.isArray(cached.units) && cached.units.length > 0) {
+        if (Date.now() - cached.savedAt < IDB_TTL_MS) {
+          memGlobalUnits = cached.units;
+          return cached.units;
+        }
+      }
+
       const sets = await clientFetchExpansions();
       const all: Unit[] = [];
-      const BATCH = 12;
+      let succeededSets = 0;
+      const BATCH = 10;
       for (let i = 0; i < sets.length; i += BATCH) {
         const batch = sets.slice(i, i + BATCH);
         const results = await Promise.all(
-          batch.map((s) => clientFetchUnitsByExpansion(s.id).catch(() => []))
+          batch.map((s) =>
+            clientFetchUnitsByExpansion(s.id)
+              .then((list) => {
+                if (list.length > 0) succeededSets += 1;
+                return list;
+              })
+              .catch(() => [] as Unit[])
+          )
         );
         for (const list of results) all.push(...list);
       }
-      if (all.length > 0) {
+
+      const mostlyComplete = sets.length > 0 && succeededSets / sets.length >= 0.7;
+      if (all.length > 0 && mostlyComplete) {
         memGlobalUnits = all;
+        void idbSet(IDB_GLOBAL_KEY, { savedAt: Date.now(), units: all });
       }
       return all.length > 0 ? all : SEED_UNITS;
     } finally {
@@ -135,6 +248,10 @@ export async function clientSearchGlobalUnits(
   },
   signal?: AbortSignal
 ): Promise<{ units: Unit[]; searchedAllExpansions: boolean }> {
+  if (signal?.aborted) {
+    return { units: [], searchedAllExpansions: false };
+  }
+
   if (!isNativeMobileRuntime()) {
     const sp = new URLSearchParams();
     sp.set('scope', 'all');
@@ -154,6 +271,10 @@ export async function clientSearchGlobalUnits(
   }
 
   const all = await loadAllNativeUnits();
+  if (signal?.aborted) {
+    return { units: [], searchedAllExpansions: false };
+  }
+
   const q = (params.q ?? '').trim().toLowerCase();
   const kwLower = (params.keyword ?? '').trim().toLowerCase();
 
@@ -209,6 +330,7 @@ export async function clientFetchUnitDetail(unitId: string): Promise<Unit | null
         'HeroClix';
       const normalized = normalizeHcDetail(detail, setName);
       memUnitDetails.set(key, normalized);
+      memUnitDetails.set(normalized.id.toLowerCase(), normalized);
       return normalized;
     }
     return (
@@ -221,6 +343,7 @@ export async function clientFetchUnitDetail(unitId: string): Promise<Unit | null
   const data = await fetchJsonDirect<{ unit?: Unit }>(`/api/units/${encodeURIComponent(unitId)}`);
   if (data?.unit) {
     memUnitDetails.set(key, data.unit);
+    memUnitDetails.set(data.unit.id.toLowerCase(), data.unit);
     return data.unit;
   }
   return (

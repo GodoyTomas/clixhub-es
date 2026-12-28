@@ -1,6 +1,6 @@
 'use client';
 
-import React, { useMemo, useState } from 'react';
+import React, { useEffect, useMemo, useState } from 'react';
 import {
   Ban,
   Crosshair,
@@ -70,6 +70,10 @@ export function InteractiveDial({
   const [internalClick, setInternalClick] = useState<number>(initialClick);
   const [selectedSlot, setSelectedSlot] = useState<PowerSlot | null>('speed');
   const [showFullTable, setShowFullTable] = useState(false);
+
+  useEffect(() => {
+    setInternalClick(initialClick);
+  }, [unit.id, initialClick]);
 
   const currentClick = controlledClick ?? internalClick;
   const maxClicks = unit.dial.length;

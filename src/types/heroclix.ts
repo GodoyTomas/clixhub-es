@@ -135,6 +135,7 @@ export interface Unit {
   sculpt_photo_note?: string;
   card_image_url?: string;
   source_url?: string;
+  is_custom?: boolean;
   updated_at: string;
 }
 
@@ -194,6 +195,8 @@ export interface MatchStatModifiers {
   damage: number;
 }
 
+export type MatchPhase = 'beginning' | 'actions' | 'clearing';
+
 export interface MatchUnitState {
   instanceId: string;
   unitId: string;
@@ -203,6 +206,7 @@ export interface MatchUnitState {
   currentClick: number; // > dial.length means KO
   actionTokens: 0 | 1 | 2;
   actedThisTurn?: boolean;
+  usedFreePowersThisTurn?: string[];
   isKO: boolean;
   modifiers?: MatchStatModifiers;
   outwittedSlots?: PowerSlot[];
@@ -217,11 +221,38 @@ export interface OpponentEntry {
   isKO: boolean;
 }
 
+export interface MatchLogEntry {
+  id: string;
+  timestamp: string;
+  turn: number;
+  playerName: string;
+  category: 'turn' | 'action' | 'dice' | 'damage' | 'power' | 'token' | 'ko' | 'system';
+  message: string;
+}
+
+export interface MatchPlayerState {
+  id: 'p1' | 'p2';
+  name: string;
+  teamName: string;
+  accent: 'sky' | 'rose';
+  pointLimit: number;
+  themeKeywords: string[];
+  ttpcTotal: number;
+  ttpcUsed: number;
+  manualVictoryPoints: number;
+  units: MatchUnitState[];
+}
+
 export interface MatchSession {
+  version?: 3;
   teamName: string;
   pointLimit?: number;
   turnNumber: number;
+  activePlayerId?: 'p1' | 'p2';
+  phase?: MatchPhase;
   actionsUsedThisTurn?: number;
+  players?: [MatchPlayerState, MatchPlayerState];
+  log?: MatchLogEntry[];
   myVictoryPoints: number;
   opponentVictoryPoints: number;
   opponentEntries?: OpponentEntry[];

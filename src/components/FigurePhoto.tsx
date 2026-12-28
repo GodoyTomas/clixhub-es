@@ -17,16 +17,13 @@ export function FigurePhoto({ unit, editable = false, className = '' }: FigurePh
   const [lightboxOpen, setLightboxOpen] = useState(false);
   const [editorOpen, setEditorOpen] = useState(false);
   const [urlInput, setUrlInput] = useState('');
+  const customSrc = customPhotos[unit.id];
   const fallbackUri = buildFigureFallbackDataUri(unit.name, unit.unit_code);
-  const [imgSrc, setImgSrc] = useState<string>(
-    customPhotos[unit.id] || unit.image_url || fallbackUri
-  );
+  const [imgSrc, setImgSrc] = useState<string>(customSrc || unit.image_url || fallbackUri);
 
   useEffect(() => {
-    setImgSrc(customPhotos[unit.id] || unit.image_url || fallbackUri);
-  }, [customPhotos, unit.id, unit.image_url, fallbackUri]);
-
-  const customSrc = customPhotos[unit.id];
+    setImgSrc(customSrc || unit.image_url || fallbackUri);
+  }, [customSrc, unit.image_url, fallbackUri]);
 
   const handleImgError = () => {
     if (imgSrc !== fallbackUri) {

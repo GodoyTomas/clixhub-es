@@ -1,3 +1,4 @@
+import crypto from 'crypto';
 import { NextRequest, NextResponse } from 'next/server';
 import { getSyncStatus } from '@/lib/repository';
 import { getSupabaseAdminClient } from '@/lib/supabase';
@@ -12,11 +13,20 @@ export async function GET() {
  * Endpoint protegido para recibir sincronizaciones programadas (GitHub Actions / Vercel Cron)
  * o importación de expansiones nuevas en JSON.
  */
+function safeCompareSecret(provided: string | null, expected: string): boolean {
+  if (!provided) return false;
+  const expectedHeader = `Bearer ${expected}`;
+  const a = Buffer.from(provided);
+  const b = Buffer.from(expectedHeader);
+  if (a.length !== b.length) return false;
+  return crypto.timingSafeEqual(a, b);
+}
+
 export async function POST(request: NextRequest) {
   const secret = process.env.SYNC_SECRET_TOKEN;
   const authHeader = request.headers.get('authorization');
 
-  if (!secret || authHeader !== `Bearer ${secret}`) {
+  if (!secret || !safeCompareSecret(authHeader, secret)) {
     return NextResponse.json({ error: 'No autorizado' }, { status: 401 });
   }
 
@@ -47,9 +57,12 @@ export async function POST(request: NextRequest) {
 
     if (Array.isArray(body.units) && body.units.length > 0) {
       const units: Unit[] = body.units;
-      const { error } = await sbAdmin.from('units').upsert(units, { onConflict: 'id' });
+      const sanitizedUnits = units.map(
+        ({ dial_length: _dl, powers_summary: _ps, is_custom: _ic, ...row }) => row
+      );
+      const { error } = await sbAdmin.from('units').upsert(sanitizedUnits, { onConflict: 'id' });
       if (error) throw error;
-      upsertedUnits = units.length;
+      upsertedUnits = sanitizedUnits.length;
     }
 
     await sbAdmin.from('sync_logs').insert({

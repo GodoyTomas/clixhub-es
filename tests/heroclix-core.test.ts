@@ -4,8 +4,17 @@ import { getPacPower, PAC_BY_ID, PAC_POWERS } from '../src/data/pac-powers';
 import {
   applyClearingPhase,
   applyDamageWithStopRule,
+  calculateDamageAfterReducers,
+  calculateDefenderEffectiveDefense,
   calculateThemeTeam,
+  detectTextRollHint,
+  flipCoin,
+  getAvailableUnitActions,
+  POINT_LIMIT_OPTIONS,
+  rollMultiDice,
 } from '../src/lib/match-rules';
+import { normalizeHcListItem } from '../src/lib/hcunits-normalize';
+import { SEED_UNITS } from '../src/data/seed-units';
 import { decodeSharedTeam, encodeSharedTeam } from '../src/lib/team-share';
 import { detectPacTerms, translateWithGlossary } from '../src/lib/translator';
 import { MatchUnitState, SavedTeam } from '../src/types/heroclix';
@@ -145,4 +154,119 @@ test('translateWithGlossary y detectPacTerms traducen terminología oficial de H
 
   const matches = detectPacTerms(src);
   assert.ok(matches.some((m) => m.includes('Outwit')));
+});
+
+test('rollMultiDice soporta d6, d8, d10, d12, d20 y d100 con modificador y flipCoin Cara/Cruz', () => {
+  for (const sides of [6, 8, 10, 12, 20, 100] as const) {
+    const res = rollMultiDice(sides, 3, 2);
+    assert.equal(res.rolls.length, 3);
+    assert.equal(res.sides, sides);
+    for (const r of res.rolls) {
+      assert.ok(r >= 1 && r <= sides, `Dado d${sides} fuera de rango: ${r}`);
+    }
+    assert.equal(res.total, res.rawTotal + 2);
+  }
+  const coin = flipCoin();
+  assert.ok(coin.side === 'Cara' || coin.side === 'Cruz');
+  assert.equal(coin.isHeads, coin.side === 'Cara');
+});
+
+test('getAvailableUnitActions muestra opciones exactas según el clic actual, tokens y Outwit', () => {
+  const unit = SEED_UNITS[0]; // Black Panther C1: Charge, Blades, Special Def, Outwit
+  const baseState: MatchUnitState = {
+    instanceId: 'bp-1',
+    unitId: unit.id,
+    name: unit.name,
+    points: 60,
+    startingClick: 1,
+    currentClick: 1,
+    actionTokens: 0,
+    actedThisTurn: false,
+    isKO: false,
+  };
+
+  const c1Actions = getAvailableUnitActions(unit, baseState);
+  assert.ok(c1Actions.some((a) => a.id === 'charge' && a.canExecute));
+  assert.ok(c1Actions.some((a) => a.id === 'outwit' && a.canExecute));
+
+  // Con 2 tokens (agotada): Charge deshabilitado pero Outwit (FREE) sigue habilitado
+  const exhausted = getAvailableUnitActions(unit, { ...baseState, actionTokens: 2 });
+  assert.equal(exhausted.find((a) => a.id === 'charge')?.canExecute, false);
+  assert.equal(exhausted.find((a) => a.id === 'outwit')?.canExecute, true);
+
+  // Con Outwit en daño: Outwit desaparece de las opciones
+  const outwitted = getAvailableUnitActions(unit, { ...baseState, outwittedSlots: ['damage'] });
+  assert.equal(outwitted.some((a) => a.id === 'outwit'), false);
+});
+
+test('calculateDefenderEffectiveDefense y calculateDamageAfterReducers aplican reglas PAC', () => {
+  const unit = SEED_UNITS[0];
+  const defState: MatchUnitState = {
+    instanceId: 'd1',
+    unitId: unit.id,
+    name: unit.name,
+    points: 60,
+    startingClick: 1,
+    currentClick: 1,
+    actionTokens: 0,
+    isKO: false,
+    inHindering: true,
+    modifiers: { speed: 0, attack: 0, defense: 1, damage: 0 },
+  };
+
+  const rangedDef = calculateDefenderEffectiveDefense(unit, defState, 'range');
+  // Base 18 + 1 Perplex + 1 Hindering = 20
+  assert.equal(rangedDef.defense, 20);
+
+  // Invulnerability reduces normal damage by 2, but not penetrating
+  const invulClick = {
+    click: 1,
+    speed: { value: 8, color: 'none' as const },
+    attack: { value: 10, color: 'none' as const },
+    defense: { value: 18, color: 'darkblue' as const, power_id: 'invulnerability' },
+    damage: { value: 3, color: 'none' as const },
+  };
+  assert.equal(calculateDamageAfterReducers(4, false, invulClick).finalDamage, 2);
+  assert.equal(calculateDamageAfterReducers(4, true, invulClick).finalDamage, 4);
+});
+
+test('normalizeHcListItem mantiene alineados point_values y starting_lines cuando hay línea de 0 pts', () => {
+  const u = normalizeHcListItem(
+    {
+      id: 'test001',
+      set_id: 'av60',
+      name: 'Test Unit',
+      point_values: [
+        { point_value: 0, click_number: 1 },
+        { point_value: 75, click_number: 3 },
+      ],
+    },
+    'AV60'
+  );
+  assert.deepEqual(u.point_values, [75]);
+  assert.deepEqual(u.starting_lines, [3]);
+});
+
+test('POINT_LIMIT_OPTIONS cubre 300 a 1000 y detectTextRollHint detecta dado o moneda en habilidades', () => {
+  assert.deepEqual([...POINT_LIMIT_OPTIONS], [300, 400, 500, 600, 700, 800, 900, 1000]);
+  assert.equal(detectTextRollHint('Flip a coin: on heads heal 1 click.'), 'coin');
+  assert.equal(detectTextRollHint('Lanza una moneda: si sale cara suma +1.'), 'coin');
+  assert.equal(detectTextRollHint('Roll a d6. On a 5-6, evade the attack.'), 'd6');
+  assert.equal(detectTextRollHint('Roll 2d6 and add to attack.'), '2d6');
+  assert.equal(detectTextRollHint('Modify defense +1.'), 'none');
+
+  const unit = SEED_UNITS[0];
+  const actions = getAvailableUnitActions(unit, {
+    instanceId: 'bp-test',
+    unitId: unit.id,
+    name: unit.name,
+    points: 60,
+    startingClick: 1,
+    currentClick: 1,
+    actionTokens: 0,
+    isKO: false,
+  });
+  assert.ok(actions.some((a) => a.id === 'break_away' && a.hasAutoBreakAway === true));
+  assert.ok(actions.some((a) => a.kind === 'SPECIAL'));
+  assert.ok(actions.some((a) => a.kind === 'TRAIT'));
 });
