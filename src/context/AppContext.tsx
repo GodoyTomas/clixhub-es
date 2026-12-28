@@ -1,6 +1,6 @@
 'use client';
 
-import React, { createContext, useCallback, useContext, useEffect, useRef, useState } from 'react';
+import React, { createContext, useCallback, useContext, useEffect, useMemo, useRef, useState } from 'react';
 import { clientFetchUnitDetail } from '@/lib/catalog-client';
 import { calculateThemeTeam } from '@/lib/match-rules';
 import {
@@ -460,10 +460,13 @@ export function AppProvider({ children }: { children: React.ReactNode }) {
 
   useEffect(() => {
     if (!hydrated) return;
-    try {
-      const { cachedUnits: _omitUnits, cachedKey: _omitKey, ...serializable } = explorerState;
-      sessionStorage.setItem(STORAGE_KEYS.EXPLORER, JSON.stringify(serializable));
-    } catch {}
+    const t = setTimeout(() => {
+      try {
+        const { cachedUnits: _omitUnits, cachedKey: _omitKey, ...serializable } = explorerState;
+        sessionStorage.setItem(STORAGE_KEYS.EXPLORER, JSON.stringify(serializable));
+      } catch {}
+    }, 300);
+    return () => clearTimeout(t);
   }, [explorerState, hydrated]);
 
   useEffect(() => {
@@ -473,28 +476,40 @@ export function AppProvider({ children }: { children: React.ReactNode }) {
 
   useEffect(() => {
     if (!hydrated) return;
-    safePersist(STORAGE_KEYS.TEAMS, JSON.stringify(teams));
+    const t = setTimeout(() => {
+      safePersist(STORAGE_KEYS.TEAMS, JSON.stringify(teams));
+    }, 200);
+    return () => clearTimeout(t);
   }, [teams, hydrated, safePersist]);
 
   useEffect(() => {
     if (!hydrated) return;
-    if (matchSession) {
-      safePersist(STORAGE_KEYS.MATCH, JSON.stringify(matchSession));
-    } else {
+    if (!matchSession) {
       try {
         localStorage.removeItem(STORAGE_KEYS.MATCH);
       } catch {}
+      return;
     }
+    const t = setTimeout(() => {
+      safePersist(STORAGE_KEYS.MATCH, JSON.stringify(matchSession));
+    }, 250);
+    return () => clearTimeout(t);
   }, [matchSession, hydrated, safePersist]);
 
   useEffect(() => {
     if (!hydrated) return;
-    safePersist(STORAGE_KEYS.PHOTOS, JSON.stringify(customPhotos));
+    const t = setTimeout(() => {
+      safePersist(STORAGE_KEYS.PHOTOS, JSON.stringify(customPhotos));
+    }, 250);
+    return () => clearTimeout(t);
   }, [customPhotos, hydrated, safePersist]);
 
   useEffect(() => {
     if (!hydrated) return;
-    safePersist(STORAGE_KEYS.CUSTOM_UNITS, JSON.stringify(customUnits));
+    const t = setTimeout(() => {
+      safePersist(STORAGE_KEYS.CUSTOM_UNITS, JSON.stringify(customUnits));
+    }, 250);
+    return () => clearTimeout(t);
   }, [customUnits, hydrated, safePersist]);
 
   useEffect(() => {
@@ -514,7 +529,10 @@ export function AppProvider({ children }: { children: React.ReactNode }) {
 
   useEffect(() => {
     if (!hydrated) return;
-    safePersist(STORAGE_KEYS.OFFLINE_UNITS, JSON.stringify(offlineUnitCache));
+    const t = setTimeout(() => {
+      safePersist(STORAGE_KEYS.OFFLINE_UNITS, JSON.stringify(offlineUnitCache));
+    }, 350);
+    return () => clearTimeout(t);
   }, [offlineUnitCache, hydrated, safePersist]);
 
   const setLangMode = useCallback((mode: LanguageMode) => {
@@ -962,54 +980,93 @@ export function AppProvider({ children }: { children: React.ReactNode }) {
     [showToast]
   );
 
-  return (
-    <AppContext.Provider
-      value={{
-        hydrated,
-        langMode,
-        setLangMode,
-        explorerState,
-        setExplorerState,
-        teams,
-        activeTeamId,
-        setActiveTeamId,
-        createTeam,
-        importTeam,
-        deleteTeam,
-        addUnitToTeam,
-        removeMemberFromTeam,
-        updateTeamMeta,
-        matchSession,
-        startMatchFromTeam,
-        startTwoPlayerMatch,
-        updateMatchSession,
-        clearMatchSession,
-        customPhotos,
-        setUnitPhoto,
-        customUnits,
-        saveCustomUnit,
-        deleteCustomUnit,
-        getLocalUnit,
-        ownedUnitIds,
-        toggleOwnedUnit,
-        favoriteUnitIds,
-        toggleFavoriteUnit,
-        compareUnitIds,
-        toggleCompareUnit,
-        clearCompareUnits,
-        offlineUnitCache,
-        cacheUnitOffline,
-        cacheTeamUnitsOffline,
-        isTeamCachedOffline,
-        exportUserData,
-        importUserData,
-        toast,
-        showToast,
-      }}
-    >
-      {children}
-    </AppContext.Provider>
+  const contextValue = useMemo<AppContextValue>(
+    () => ({
+      hydrated,
+      langMode,
+      setLangMode,
+      explorerState,
+      setExplorerState,
+      teams,
+      activeTeamId,
+      setActiveTeamId,
+      createTeam,
+      importTeam,
+      deleteTeam,
+      addUnitToTeam,
+      removeMemberFromTeam,
+      updateTeamMeta,
+      matchSession,
+      startMatchFromTeam,
+      startTwoPlayerMatch,
+      updateMatchSession,
+      clearMatchSession,
+      customPhotos,
+      setUnitPhoto,
+      customUnits,
+      saveCustomUnit,
+      deleteCustomUnit,
+      getLocalUnit,
+      ownedUnitIds,
+      toggleOwnedUnit,
+      favoriteUnitIds,
+      toggleFavoriteUnit,
+      compareUnitIds,
+      toggleCompareUnit,
+      clearCompareUnits,
+      offlineUnitCache,
+      cacheUnitOffline,
+      cacheTeamUnitsOffline,
+      isTeamCachedOffline,
+      exportUserData,
+      importUserData,
+      toast,
+      showToast,
+    }),
+    [
+      hydrated,
+      langMode,
+      setLangMode,
+      explorerState,
+      setExplorerState,
+      teams,
+      activeTeamId,
+      createTeam,
+      importTeam,
+      deleteTeam,
+      addUnitToTeam,
+      removeMemberFromTeam,
+      updateTeamMeta,
+      matchSession,
+      startMatchFromTeam,
+      startTwoPlayerMatch,
+      updateMatchSession,
+      clearMatchSession,
+      customPhotos,
+      setUnitPhoto,
+      customUnits,
+      saveCustomUnit,
+      deleteCustomUnit,
+      getLocalUnit,
+      ownedUnitIds,
+      toggleOwnedUnit,
+      favoriteUnitIds,
+      toggleFavoriteUnit,
+      compareUnitIds,
+      toggleCompareUnit,
+      clearCompareUnits,
+      offlineUnitCache,
+      cacheUnitOffline,
+      cacheTeamUnitsOffline,
+      isTeamCachedOffline,
+      exportUserData,
+      importUserData,
+      toast,
+      showToast,
+    ]
   );
+
+  return <AppContext.Provider value={contextValue}>{children}</AppContext.Provider>;
 }
 
 export function useApp() {

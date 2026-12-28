@@ -129,9 +129,34 @@ const STOP_WORDS = new Set([
   'heroclix',
 ]);
 
+const PREINDEXED_PAC = PAC_POWERS.map((p) => {
+  const enLower = p.name_en.toLowerCase();
+  const esShort = p.name_es.split(' (')[0].toLowerCase();
+  const idSpaced = p.id.replace(/_/g, ' ');
+  return {
+    p,
+    enLower,
+    esShort,
+    idSpaced,
+    hay: `${enLower} ${esShort} ${p.summary_es.toLowerCase()}`,
+  };
+});
+
+const PREINDEXED_RULES = RULE_SECTIONS.map((sec) => ({
+  sec,
+  keywordsLower: sec.keywords.filter((k) => k.length >= 3).map((k) => k.toLowerCase()),
+  hay: `${sec.title_es} ${sec.title_en} ${sec.keywords.join(' ')} ${sec.summary_es}`.toLowerCase(),
+}));
+
+const PREINDEXED_TEAMS = TEAM_ABILITIES.map((ta) => ({
+  ta,
+  enLower: ta.name_en.toLowerCase(),
+  esLower: ta.name_es.toLowerCase(),
+}));
+
 /**
- * Lightweight local RAG: scores exact PAC power names, Rulebook sections and Team Abilities
- * FIRST so the AI always receives exact PAC 2025 definitions.
+ * Lightweight local RAG: scores pre-indexed exact PAC power names, Rulebook sections and Team Abilities
+ * FIRST so the AI always receives exact PAC 2026 definitions with O(1) string prep cost.
  */
 export function findRelevantHeroClixContext(question: string): {
   contextText: string;
@@ -143,48 +168,40 @@ export function findRelevantHeroClixContext(question: string): {
     .split(/\s+/)
     .filter((t) => t.length >= 4 && !STOP_WORDS.has(t));
 
-  const scoredPac = PAC_POWERS.map((p) => {
-    const enLower = p.name_en.toLowerCase();
-    const esShort = p.name_es.split(' (')[0].toLowerCase();
-    const idSpaced = p.id.replace(/_/g, ' ');
+  const scoredPac = PREINDEXED_PAC.map((item) => {
     let score = 0;
-    if (q.includes(enLower) || q.includes(esShort) || q.includes(idSpaced)) {
+    if (q.includes(item.enLower) || q.includes(item.esShort) || q.includes(item.idSpaced)) {
       score += 100;
     } else {
-      const hay = `${enLower} ${esShort} ${p.summary_es.toLowerCase()}`;
       for (const t of tokens) {
-        if (hay.includes(t)) score += 10;
+        if (item.hay.includes(t)) score += 10;
       }
     }
-    return { p, score };
+    return { p: item.p, score };
   })
     .filter((x) => x.score > 0)
     .sort((a, b) => b.score - a.score)
     .slice(0, 6);
 
-  const scoredRules = RULE_SECTIONS.map((sec) => {
-    const hay = `${sec.title_es} ${sec.title_en} ${sec.keywords.join(' ')} ${sec.summary_es}`.toLowerCase();
+  const scoredRules = PREINDEXED_RULES.map((item) => {
     let score = 0;
-    for (const kw of sec.keywords) {
-      if (kw.length >= 3 && q.includes(kw.toLowerCase())) score += 40;
+    for (const kw of item.keywordsLower) {
+      if (q.includes(kw)) score += 40;
     }
     for (const t of tokens) {
-      if (hay.includes(t)) score += 10;
+      if (item.hay.includes(t)) score += 10;
     }
-    return { sec, score };
+    return { sec: item.sec, score };
   })
     .filter((x) => x.score > 0)
     .sort((a, b) => b.score - a.score)
     .slice(0, 4);
 
-  const scoredTeam = TEAM_ABILITIES.map((ta) => {
-    const enLower = ta.name_en.toLowerCase();
-    const esLower = ta.name_es.toLowerCase();
-    const score = q.includes(enLower) || q.includes(esLower) ? 100 : 0;
-    return { ta, score };
-  })
-    .filter((x) => x.score > 0)
-    .slice(0, 3);
+  const scoredTeam = PREINDEXED_TEAMS.filter(
+    (item) => q.includes(item.enLower) || q.includes(item.esLower)
+  )
+    .slice(0, 3)
+    .map((item) => ({ ta: item.ta }));
 
   const matchedRules: string[] = [];
   const chunks: string[] = [];

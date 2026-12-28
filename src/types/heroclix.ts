@@ -197,6 +197,13 @@ export interface MatchStatModifiers {
 
 export type MatchPhase = 'beginning' | 'actions' | 'clearing';
 
+export interface EquippedItem {
+  id: string;
+  name: string;
+  effect: string;
+  modifiers?: Partial<MatchStatModifiers>;
+}
+
 export interface MatchUnitState {
   instanceId: string;
   unitId: string;
@@ -211,6 +218,7 @@ export interface MatchUnitState {
   modifiers?: MatchStatModifiers;
   outwittedSlots?: PowerSlot[];
   inHindering?: boolean;
+  equippedItems?: EquippedItem[];
   notes?: string;
 }
 
@@ -253,6 +261,8 @@ export interface MatchSession {
   actionsUsedThisTurn?: number;
   players?: [MatchPlayerState, MatchPlayerState];
   log?: MatchLogEntry[];
+  finished?: boolean;
+  winnerSummary?: string;
   myVictoryPoints: number;
   opponentVictoryPoints: number;
   opponentEntries?: OpponentEntry[];

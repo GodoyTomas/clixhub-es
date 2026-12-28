@@ -1,4 +1,5 @@
 import { NextRequest, NextResponse } from 'next/server';
+import { fetchAllHcUnitsIndex } from '@/lib/hcunits';
 import { getExpansions, searchUnits } from '@/lib/repository';
 import { FormatLegality, UnitRarity, Universe } from '@/types/heroclix';
 
@@ -18,6 +19,7 @@ export async function GET(request: NextRequest) {
 
   const minPointsRaw = searchParams.get('minPoints');
   const maxPointsRaw = searchParams.get('maxPoints');
+  const includeExpansions = searchParams.get('includeExpansions') !== '0';
 
   const [units, expansions] = await Promise.all([
     searchUnits({
@@ -33,8 +35,13 @@ export async function GET(request: NextRequest) {
       minPoints: minPointsRaw ? Number(minPointsRaw) : undefined,
       maxPoints: maxPointsRaw ? Number(maxPointsRaw) : undefined,
     }),
-    getExpansions(),
+    includeExpansions ? getExpansions() : Promise.resolve(undefined),
   ]);
+
+  // Background pre-warm of global 339-set index on initial featured load so subsequent global searches are instant
+  if (!scope && !expansion && !q) {
+    void fetchAllHcUnitsIndex().catch(() => {});
+  }
 
   return NextResponse.json(
     {
@@ -42,7 +49,7 @@ export async function GET(request: NextRequest) {
       searchedAllExpansions:
         (!expansion || expansion === 'all') && (scope === 'all' || (q ?? '').trim().length >= 2),
       units,
-      expansions,
+      ...(expansions ? { expansions } : {}),
     },
     {
       headers: {

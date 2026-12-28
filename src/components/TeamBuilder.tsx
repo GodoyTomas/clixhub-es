@@ -195,6 +195,8 @@ export function TeamBuilder({ units }: TeamBuilderProps) {
     }
   }, [activeTeam?.id, activeTeam?.pointLimit]);
 
+  const ownedSet = useMemo(() => new Set(ownedUnitIds), [ownedUnitIds]);
+
   const pickerUnits = useMemo(() => {
     const baseSource =
       suggestMode && suggestedUnits
@@ -207,7 +209,7 @@ export function TeamBuilder({ units }: TeamBuilderProps) {
     const q = pickerQuery.trim().toLowerCase();
     return source.filter((u) => {
       if (pickerOnlyCustom && !u.is_custom) return false;
-      if (pickerOnlyOwned && !ownedUnitIds.includes(u.id)) return false;
+      if (pickerOnlyOwned && !ownedSet.has(u.id)) return false;
       if (suggestMode && remainingPoints > 0) {
         if (!u.point_values.some((p) => p <= remainingPoints)) return false;
         if (themeKeywordTarget && !u.keywords.some((k) => k.toLowerCase() === themeKeywordTarget.toLowerCase())) {
@@ -236,7 +238,7 @@ export function TeamBuilder({ units }: TeamBuilderProps) {
     pickerQuery,
     pickerOnlyOwned,
     pickerOnlyCustom,
-    ownedUnitIds,
+    ownedSet,
     activeTeam,
   ]);
 

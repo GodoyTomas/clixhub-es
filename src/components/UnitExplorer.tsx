@@ -1,6 +1,6 @@
 'use client';
 
-import React, { useEffect, useMemo, useState } from 'react';
+import React, { useDeferredValue, useEffect, useMemo, useState } from 'react';
 import Link from 'next/link';
 import {
   ArrowLeftRight,
@@ -286,14 +286,20 @@ export function UnitExplorer({ initialUnits, expansions, syncStatus }: UnitExplo
     setExplorerState,
   ]);
 
+  const deferredQuery = useDeferredValue(query);
+  const ownedSet = useMemo(() => new Set(ownedUnitIds), [ownedUnitIds]);
+  const favoriteSet = useMemo(() => new Set(favoriteUnitIds), [favoriteUnitIds]);
+  const compareSet = useMemo(() => new Set(compareUnitIds), [compareUnitIds]);
+
   const filteredUnits = useMemo(() => {
-    const q = query.trim().toLowerCase();
+    const q = deferredQuery.trim().toLowerCase();
     const maxPts = maxPoints ? Number(maxPoints) : null;
+    const looksLikeCode = q ? /\d/.test(q) : false;
 
     const list = units.filter((u) => {
       if (onlyCustom && !u.is_custom) return false;
-      if (onlyOwned && !ownedUnitIds.includes(u.id)) return false;
-      if (onlyFavorites && !favoriteUnitIds.includes(u.id)) return false;
+      if (onlyOwned && !ownedSet.has(u.id)) return false;
+      if (onlyFavorites && !favoriteSet.has(u.id)) return false;
       if (selectedUniverse !== 'all' && u.universe !== selectedUniverse) return false;
       if (selectedFormat !== 'all' && !u.formats.includes(selectedFormat)) return false;
       if (selectedRarity !== 'all' && u.rarity !== selectedRarity) return false;
@@ -315,10 +321,8 @@ export function UnitExplorer({ initialUnits, expansions, syncStatus }: UnitExplo
       }
       if (q) {
         const nameLower = u.name.toLowerCase();
-        const codeLower = u.unit_code.toLowerCase();
-        const looksLikeCode = /\d/.test(q);
         if (looksLikeCode) {
-          if (!nameLower.includes(q) && !codeLower.includes(q)) return false;
+          if (!nameLower.includes(q) && !u.unit_code.toLowerCase().includes(q)) return false;
         } else {
           if (!nameLower.includes(q)) return false;
         }
@@ -348,7 +352,7 @@ export function UnitExplorer({ initialUnits, expansions, syncStatus }: UnitExplo
     return list;
   }, [
     units,
-    query,
+    deferredQuery,
     selectedUniverse,
     selectedFormat,
     selectedRarity,
@@ -357,8 +361,8 @@ export function UnitExplorer({ initialUnits, expansions, syncStatus }: UnitExplo
     onlyOwned,
     onlyFavorites,
     onlyCustom,
-    ownedUnitIds,
-    favoriteUnitIds,
+    ownedSet,
+    favoriteSet,
     sortBy,
   ]);
 
@@ -368,7 +372,7 @@ export function UnitExplorer({ initialUnits, expansions, syncStatus }: UnitExplo
   );
 
   const activeFiltersCount = [
-    selectedExpansion !== 'all',
+    selectedExpansion !== 'all' && selectedExpansion !== 'all_expansions',
     selectedUniverse !== 'all',
     selectedFormat !== 'all',
     selectedRarity !== 'all',
@@ -860,12 +864,12 @@ export function UnitExplorer({ initialUnits, expansions, syncStatus }: UnitExplo
                         type="button"
                         onClick={() => toggleOwnedUnit(unit.id, unit.name)}
                         className={`p-2 rounded-xl border transition ${
-                          ownedUnitIds.includes(unit.id)
+                          ownedSet.has(unit.id)
                             ? 'bg-emerald-500/25 border-emerald-400 text-emerald-200'
                             : 'bg-surface-950 hover:bg-surface-800 border-surface-700 text-slate-400 hover:text-white'
                         }`}
                         title={
-                          ownedUnitIds.includes(unit.id)
+                          ownedSet.has(unit.id)
                             ? 'En Mi Maletín (clic para quitar)'
                             : 'Marcar como "La tengo" en Mi Maletín'
                         }
@@ -876,7 +880,7 @@ export function UnitExplorer({ initialUnits, expansions, syncStatus }: UnitExplo
                         type="button"
                         onClick={() => toggleFavoriteUnit(unit.id, unit.name)}
                         className={`p-2 rounded-xl border transition ${
-                          favoriteUnitIds.includes(unit.id)
+                          favoriteSet.has(unit.id)
                             ? 'bg-amber-500/25 border-amber-400 text-amber-300'
                             : 'bg-surface-950 hover:bg-surface-800 border-surface-700 text-slate-400 hover:text-white'
                         }`}
@@ -884,7 +888,7 @@ export function UnitExplorer({ initialUnits, expansions, syncStatus }: UnitExplo
                       >
                         <Star
                           className={`w-3.5 h-3.5 ${
-                            favoriteUnitIds.includes(unit.id) ? 'fill-current' : ''
+                            favoriteSet.has(unit.id) ? 'fill-current' : ''
                           }`}
                         />
                       </button>
@@ -892,7 +896,7 @@ export function UnitExplorer({ initialUnits, expansions, syncStatus }: UnitExplo
                         type="button"
                         onClick={() => toggleCompareUnit(unit.id, unit.name)}
                         className={`p-2 rounded-xl border transition ${
-                          compareUnitIds.includes(unit.id)
+                          compareSet.has(unit.id)
                             ? 'bg-indigo-500/30 border-indigo-400 text-indigo-200'
                             : 'bg-surface-950 hover:bg-surface-800 border-surface-700 text-slate-400 hover:text-white'
                         }`}

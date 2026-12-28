@@ -25,7 +25,9 @@ let inflightWebCatalog: Promise<{ expansions: Expansion[]; units: Unit[] } | nul
 const IDB_NAME = 'clixhub_es_cache_v1';
 const IDB_STORE = 'kv';
 const IDB_GLOBAL_KEY = 'global_units_index';
-const IDB_TTL_MS = 24 * 60 * 60 * 1000;
+const IDB_CATALOG_KEY = 'web_featured_catalog';
+const IDB_TTL_MS = 12 * 60 * 60 * 1000;
+let inflightWebAll: Promise<Unit[]> | null = null;
 
 export function isNativeMobileRuntime(): boolean {
   if (process.env.NEXT_PUBLIC_MOBILE_BUILD === '1') return true;
@@ -129,12 +131,32 @@ async function fetchWebCatalogOnce(): Promise<{ expansions: Expansion[]; units: 
 
   inflightWebCatalog = (async () => {
     try {
+      // Serve instantly from IndexedDB if fresh, and refresh silently in background
+      const cached = await idbGet<{ savedAt: number; expansions: Expansion[]; units: Unit[] }>(
+        IDB_CATALOG_KEY
+      );
+      if (
+        cached &&
+        Array.isArray(cached.expansions) &&
+        cached.expansions.length > 0 &&
+        Array.isArray(cached.units) &&
+        cached.units.length > 0 &&
+        Date.now() - cached.savedAt < IDB_TTL_MS
+      ) {
+        memSets = cached.expansions;
+        memFeaturedUnits = cached.units;
+        return { expansions: cached.expansions, units: cached.units };
+      }
+
       const data = await fetchJsonDirect<{ expansions?: Expansion[]; units?: Unit[] }>('/api/units');
       if (!data) return null;
       const expansions = data.expansions && data.expansions.length > 0 ? data.expansions : SEED_EXPANSIONS;
       const units = data.units && data.units.length > 0 ? data.units : SEED_UNITS;
       if (data.expansions && data.expansions.length > 0) memSets = data.expansions;
       if (data.units && data.units.length > 0) memFeaturedUnits = data.units;
+      if (data.expansions?.length && data.units?.length) {
+        void idbSet(IDB_CATALOG_KEY, { savedAt: Date.now(), expansions: data.expansions, units: data.units });
+      }
       return { expansions, units };
     } finally {
       inflightWebCatalog = null;
@@ -276,8 +298,46 @@ export async function clientSearchGlobalUnits(
       return { units: memAllWebUnits, searchedAllExpansions: true };
     }
 
+    if (isUnfilteredAll) {
+      // Check IndexedDB cache first (instant reload of all 339 expansions!)
+      const idbCached = await idbGet<{ savedAt: number; units: Unit[] }>(IDB_GLOBAL_KEY);
+      if (
+        idbCached &&
+        Array.isArray(idbCached.units) &&
+        idbCached.units.length > 500 &&
+        Date.now() - idbCached.savedAt < IDB_TTL_MS
+      ) {
+        memAllWebUnits = idbCached.units;
+        return { units: idbCached.units, searchedAllExpansions: true };
+      }
+
+      // Deduplicate concurrent global catalog loads
+      if (!inflightWebAll) {
+        inflightWebAll = (async () => {
+          try {
+            const data = await fetchJsonDirect<{ units?: Unit[] }>(
+              '/api/units?scope=all&includeExpansions=0',
+              undefined,
+              60000
+            );
+            const list = data?.units ?? [];
+            if (list.length > 0) {
+              memAllWebUnits = list;
+              void idbSet(IDB_GLOBAL_KEY, { savedAt: Date.now(), units: list });
+            }
+            return list;
+          } finally {
+            inflightWebAll = null;
+          }
+        })();
+      }
+      const list = await inflightWebAll;
+      return { units: list, searchedAllExpansions: list.length > 0 };
+    }
+
     const sp = new URLSearchParams();
     sp.set('scope', 'all');
+    sp.set('includeExpansions', '0');
     if (params.q) sp.set('q', params.q);
     if (params.keyword) sp.set('keyword', params.keyword);
     if (typeof params.maxPoints === 'number') sp.set('maxPoints', String(params.maxPoints));
@@ -288,12 +348,8 @@ export async function clientSearchGlobalUnits(
       signal,
       60000
     );
-    const units = data?.units ?? [];
-    if (isUnfilteredAll && units.length > 0) {
-      memAllWebUnits = units;
-    }
     return {
-      units,
+      units: data?.units ?? [],
       searchedAllExpansions: Boolean(data?.searchedAllExpansions),
     };
   }

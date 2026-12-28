@@ -188,17 +188,48 @@ export function getEffectiveCombatStats(
 ): EffectiveCombatStats {
   const click = unit.dial.find((d) => d.click === matchUnit.currentClick) ?? unit.dial[0];
   const mods = matchUnit.modifiers ?? { speed: 0, attack: 0, defense: 0, damage: 0 };
-  const val = (raw: number | '★' | null | undefined, mod: number) =>
-    typeof raw === 'number' ? Math.max(0, raw + mod) : 0;
+  const equipBonus = (matchUnit.equippedItems ?? []).reduce(
+    (acc, item) => ({
+      speed: acc.speed + (item.modifiers?.speed ?? 0),
+      attack: acc.attack + (item.modifiers?.attack ?? 0),
+      defense: acc.defense + (item.modifiers?.defense ?? 0),
+      damage: acc.damage + (item.modifiers?.damage ?? 0),
+    }),
+    { speed: 0, attack: 0, defense: 0, damage: 0 }
+  );
+  const val = (raw: number | '★' | null | undefined, mod: number, eq: number) =>
+    typeof raw === 'number' ? Math.max(0, raw + mod + eq) : 0;
 
   return {
-    speed: val(click?.speed.value, mods.speed),
-    attack: val(click?.attack.value, mods.attack),
-    defense: val(click?.defense.value, mods.defense),
-    damage: val(click?.damage.value, mods.damage),
+    speed: val(click?.speed.value, mods.speed, equipBonus.speed),
+    attack: val(click?.attack.value, mods.attack, equipBonus.attack),
+    defense: val(click?.defense.value, mods.defense, equipBonus.defense),
+    damage: val(click?.damage.value, mods.damage, equipBonus.damage),
     range: unit.range ?? 0,
     targets: Math.max(1, unit.targets ?? 1),
   };
+}
+
+export function describeClickPowersSummary(
+  unit: Unit,
+  clickNumber: number,
+  outwittedSlots: PowerSlot[] = []
+): string[] {
+  const click = unit.dial.find((d) => d.click === clickNumber);
+  if (!click) return [];
+  const list: string[] = [];
+  for (const slot of ['speed', 'attack', 'defense', 'damage'] as const) {
+    if (outwittedSlots.includes(slot)) continue;
+    const cell = click[slot];
+    if (cell.color === 'white' && cell.special_power_id) {
+      const sp = unit.special_powers.find((s) => s.id === cell.special_power_id);
+      if (sp) list.push(`✦ ${sp.name_es ?? sp.name_en}`);
+    } else {
+      const pac = getPacPower(slot, cell.color, cell.power_id);
+      if (pac) list.push(pac.name_es.split(' (')[0]);
+    }
+  }
+  return list;
 }
 
 export function calculateDefenderEffectiveDefense(
@@ -291,6 +322,13 @@ export type ContextualActionKind = 'FREE' | 'MOVE' | 'CLOSE' | 'RANGE' | 'POWER'
 
 export type ActionRollHint = 'none' | 'd6' | '2d6' | 'coin' | 'break_away';
 
+export interface ActionTurnContext {
+  actionsUsed?: number;
+  actionLimit?: number;
+  hasLivingEnemies?: boolean;
+  hasLivingAllies?: boolean;
+}
+
 export interface ContextualUnitAction {
   id: string;
   kind: ContextualActionKind;
@@ -299,6 +337,7 @@ export interface ContextualUnitAction {
   costsActionToken: boolean;
   canExecute: boolean;
   disabledReason?: string;
+  ruleJustification?: string;
   requiresTarget: 'none' | 'enemy' | 'ally' | 'any';
   attackKind?: 'close' | 'range';
   isPenetrating?: boolean;
@@ -324,7 +363,8 @@ export function detectTextRollHint(text: string): ActionRollHint {
 
 export function getAvailableUnitActions(
   unit: Unit,
-  matchUnit: MatchUnitState
+  matchUnit: MatchUnitState,
+  turnCtx?: ActionTurnContext
 ): ContextualUnitAction[] {
   const actions: ContextualUnitAction[] = [];
   if (matchUnit.isKO) return actions;
@@ -333,8 +373,27 @@ export function getAvailableUnitActions(
   const active = getActivePowerIds(click, matchUnit.outwittedSlots);
   const stats = getEffectiveCombatStats(unit, matchUnit);
   const usedFree = new Set(matchUnit.usedFreePowersThisTurn ?? []);
-  const canTakeCosted = matchUnit.actionTokens < 2;
-  const exhaustedReason = 'Agotada (2 fichas de acción)';
+
+  const hasActionBudget =
+    turnCtx?.actionLimit !== undefined && turnCtx?.actionsUsed !== undefined
+      ? turnCtx.actionsUsed < turnCtx.actionLimit
+      : true;
+  const hasTokenCapacity = matchUnit.actionTokens < 2;
+  const canTakeCosted = hasTokenCapacity && hasActionBudget;
+
+  const costedBlockedReason = !hasTokenCapacity
+    ? 'Bloqueada (Regla 1.2): tiene 2 fichas de acción (agotada); solo puede usar acciones FREE.'
+    : !hasActionBudget
+    ? `Bloqueada (Regla 1.1): alcanzaste el límite de ${turnCtx?.actionLimit} acciones este turno (solo FREE o pasar a Clearing).`
+    : undefined;
+
+  const costedOkJustification =
+    matchUnit.actionTokens === 0
+      ? 'Habilitada (Regla 1.2): 0 fichas → recibirá su 1ra ficha de acción.'
+      : 'Habilitada (Regla 1.2): tiene 1 ficha → recibirá su 2da ficha (sin Pushing Damage en reglas modernas).';
+
+  const hasBattleFury = active.damage === 'battle_fury';
+  const hasEnemies = turnCtx?.hasLivingEnemies ?? true;
 
   const halfSpeed = Math.ceil(stats.speed / 2);
   const hasMoveThrough = Boolean(
@@ -350,6 +409,32 @@ export function getAvailableUnitActions(
     active.speed === 'hypersonic_speed' ||
     hasMoveThrough;
   const hasPlasticity = active.speed === 'plasticity';
+
+  // Surface any OUTWITTED powers explicitly as blocked with rule justification!
+  if (click && matchUnit.outwittedSlots && matchUnit.outwittedSlots.length > 0) {
+    for (const slot of matchUnit.outwittedSlots) {
+      const cell = click[slot];
+      const pac = getPacPower(slot, cell.color, cell.power_id);
+      const sp =
+        cell.color === 'white' && cell.special_power_id
+          ? unit.special_powers.find((s) => s.id === cell.special_power_id)
+          : undefined;
+      const blockedName = sp ? sp.name_es ?? sp.name_en : pac ? pac.name_es.split(' (')[0] : null;
+      if (blockedName) {
+        actions.push({
+          id: `outwitted:${slot}`,
+          kind: 'POWER',
+          label: `🚫 ${blockedName} (Anulado)`,
+          description: `Slot de ${slot} anulado actualmente por Outwit.`,
+          costsActionToken: false,
+          canExecute: false,
+          disabledReason: `Anulado por Outwit (PAC 2026): no puede usar ${blockedName} hasta el próximo turno del rival.`,
+          ruleJustification: 'PAC 2026 · Outwit anula poderes estándar o especiales hasta el siguiente turno.',
+          requiresTarget: 'none',
+        });
+      }
+    }
+  }
 
   // Beginning / FREE powers from current click
   if (active.damage === 'leadership') {
@@ -367,16 +452,22 @@ export function getAvailableUnitActions(
     });
   }
 
-  if (active.defense === 'willpower' && matchUnit.actionTokens > 0) {
+  if (active.defense === 'willpower') {
     const used = usedFree.has('willpower');
+    const hasTokens = matchUnit.actionTokens > 0;
     actions.push({
       id: 'willpower',
       kind: 'FREE',
       label: 'Fuerza de Voluntad (1d6)',
       description: 'Inicio de turno: lanza 1d6; con 5-6 retira 1 ficha de acción de esta figura.',
       costsActionToken: false,
-      canExecute: !used,
-      disabledReason: used ? 'Ya lanzada este turno' : undefined,
+      canExecute: !used && hasTokens,
+      disabledReason: used
+        ? 'Bloqueada (PAC 2026): ya lanzaste Willpower en este turno.'
+        : !hasTokens
+        ? 'No necesaria (Regla 1.2): esta figura tiene 0 fichas de acción.'
+        : undefined,
+      ruleJustification: 'PAC 2026 · Inicio de turno (1d6 · 5-6 retira 1 ficha, sin costo de acción).',
       requiresTarget: 'none',
       powerId: 'willpower',
     });
@@ -471,7 +562,8 @@ export function getAvailableUnitActions(
     description: `MOVE: Desplaza la figura hasta ${stats.speed} casillas y añade 1 ficha de acción.`,
     costsActionToken: true,
     canExecute: canTakeCosted,
-    disabledReason: !canTakeCosted ? exhaustedReason : undefined,
+    disabledReason: costedBlockedReason,
+    ruleJustification: costedOkJustification,
     requiresTarget: 'none',
   });
 
@@ -482,23 +574,36 @@ export function getAvailableUnitActions(
       label: `Carga (${halfSpeed} cas. + Ataque CLOSE)`,
       description: `POWER: Mueve hasta ${halfSpeed} casillas (½ Vel) y realiza un ataque cuerpo a cuerpo.`,
       costsActionToken: true,
-      canExecute: canTakeCosted,
-      disabledReason: !canTakeCosted ? exhaustedReason : undefined,
+      canExecute: canTakeCosted && hasEnemies,
+      disabledReason:
+        costedBlockedReason ??
+        (!hasEnemies ? 'No disponible: no hay figuras rivales vivas cargadas en mesa.' : undefined),
+      ruleJustification: `PAC 2026 · POWER (${costedOkJustification})`,
       requiresTarget: 'enemy',
       attackKind: 'close',
       powerId: 'charge',
     });
   }
 
-  if (active.speed === 'running_shot' && stats.range > 0) {
+  if (active.speed === 'running_shot') {
+    const rsBlocked =
+      costedBlockedReason ??
+      (hasBattleFury
+        ? 'Bloqueada por Furia de Batalla (PAC 2026): no puede hacer ataques a distancia.'
+        : stats.range <= 0
+        ? 'No disponible: esta figura tiene Rango 0.'
+        : !hasEnemies
+        ? 'No disponible: no hay figuras rivales vivas en mesa.'
+        : undefined);
     actions.push({
       id: 'running_shot',
       kind: 'POWER',
       label: `Disparo en Carrera (${halfSpeed} cas. + RANGE)`,
       description: `POWER: Mueve hasta ${halfSpeed} casillas (½ Vel) y realiza un ataque a distancia (Rango ${stats.range}).`,
       costsActionToken: true,
-      canExecute: canTakeCosted,
-      disabledReason: !canTakeCosted ? exhaustedReason : undefined,
+      canExecute: !rsBlocked,
+      disabledReason: rsBlocked,
+      ruleJustification: `PAC 2026 · POWER (${costedOkJustification})`,
       requiresTarget: 'enemy',
       attackKind: 'range',
       powerId: 'running_shot',
@@ -512,10 +617,13 @@ export function getAvailableUnitActions(
       label: `Velocidad Hipersónica (${stats.speed} cas. + Ataque)`,
       description: `POWER: Mueve hasta ${stats.speed} casillas, ataca (cuerpo a cuerpo o distancia) y completa movimiento.`,
       costsActionToken: true,
-      canExecute: canTakeCosted,
-      disabledReason: !canTakeCosted ? exhaustedReason : undefined,
+      canExecute: canTakeCosted && hasEnemies,
+      disabledReason:
+        costedBlockedReason ??
+        (!hasEnemies ? 'No disponible: no hay figuras rivales vivas en mesa.' : undefined),
+      ruleJustification: `PAC 2026 · POWER con Break Away automático (${costedOkJustification})`,
       requiresTarget: 'enemy',
-      attackKind: stats.range > 0 ? 'range' : 'close',
+      attackKind: stats.range > 0 && !hasBattleFury ? 'range' : 'close',
       powerId: 'hypersonic_speed',
     });
   }
@@ -527,8 +635,11 @@ export function getAvailableUnitActions(
       label: 'Ráfaga (Flurry · 2 Ataques CLOSE)',
       description: 'CLOSE: Realiza hasta dos ataques cuerpo a cuerpo consecutivos.',
       costsActionToken: true,
-      canExecute: canTakeCosted,
-      disabledReason: !canTakeCosted ? exhaustedReason : undefined,
+      canExecute: canTakeCosted && hasEnemies,
+      disabledReason:
+        costedBlockedReason ??
+        (!hasEnemies ? 'No disponible: no hay figuras rivales vivas en mesa.' : undefined),
+      ruleJustification: `PAC 2026 · CLOSE (${costedOkJustification})`,
       requiresTarget: 'enemy',
       attackKind: 'close',
       powerId: 'flurry',
@@ -543,7 +654,8 @@ export function getAvailableUnitActions(
       description: `MOVE: Mueve hasta ${stats.speed} casillas ignorando terreno y personajes (Break Away auto).`,
       costsActionToken: true,
       canExecute: canTakeCosted,
-      disabledReason: !canTakeCosted ? exhaustedReason : undefined,
+      disabledReason: costedBlockedReason,
+      ruleJustification: `PAC 2026 · MOVE ignorando terreno (${costedOkJustification})`,
       requiresTarget: 'none',
       powerId: 'phasing_teleport',
     });
@@ -564,49 +676,65 @@ export function getAvailableUnitActions(
       ? 'CLOSE: El daño de este ataque es penetrante (ignora reductores estándar).'
       : 'CLOSE: Lanza 2d6 + Ataque contra Defensa de un rival adyacente.',
     costsActionToken: true,
-    canExecute: canTakeCosted,
-    disabledReason: !canTakeCosted ? exhaustedReason : undefined,
+    canExecute: canTakeCosted && hasEnemies,
+    disabledReason:
+      costedBlockedReason ??
+      (!hasEnemies ? 'No disponible: no hay figuras rivales vivas en mesa.' : undefined),
+    ruleJustification: costedOkJustification,
     requiresTarget: 'enemy',
     attackKind: 'close',
     isPenetrating: hasExploit,
     powerId: hasExploit ? 'exploit_weakness' : hasCCE ? 'close_combat_expert' : undefined,
   });
 
-  // Standard RANGE Attack (if unit has range > 0)
-  if (stats.range > 0) {
-    const hasPenBlast = active.attack === 'penetrating_psychic_blast';
-    const hasRCE = active.damage === 'ranged_combat_expert';
-    actions.push({
-      id: 'range_attack',
-      kind: 'RANGE',
-      label: hasPenBlast
-        ? `Rayo Psíquico Penetrante (Rango ${stats.range})`
-        : hasRCE
-        ? `Ataque RANGE (+1 ATQ / +1 DAÑ RCE)`
-        : `Ataque a Distancia (Rango ${stats.range} · ${stats.targets} obj.)`,
-      description: hasPenBlast
-        ? 'RANGE: Ataque a distancia con daño penetrante (ignora reductores estándar).'
-        : `RANGE: Lanza 2d6 + Ataque (${stats.attack}) hasta ${stats.range} casillas.`,
-      costsActionToken: true,
-      canExecute: canTakeCosted,
-      disabledReason: !canTakeCosted ? exhaustedReason : undefined,
-      requiresTarget: 'enemy',
-      attackKind: 'range',
-      isPenetrating: hasPenBlast,
-      powerId: hasPenBlast ? 'penetrating_psychic_blast' : hasRCE ? 'ranged_combat_expert' : undefined,
-    });
-  }
+  // Standard RANGE Attack (always evaluated so player sees explicit justification if blocked by Range 0 or Battle Fury!)
+  const hasPenBlast = active.attack === 'penetrating_psychic_blast';
+  const hasRCE = active.damage === 'ranged_combat_expert';
+  const rangeBlockedReason =
+    stats.range <= 0
+      ? 'No disponible (Regla 2.1): esta figura tiene Rango 0 (solo cuerpo a cuerpo).'
+      : hasBattleFury
+      ? 'Bloqueada por Furia de Batalla (PAC 2026): no puede hacer ataques a distancia mientras tenga Battle Fury.'
+      : costedBlockedReason ??
+        (!hasEnemies ? 'No disponible: no hay figuras rivales vivas en mesa.' : undefined);
+
+  actions.push({
+    id: 'range_attack',
+    kind: 'RANGE',
+    label: hasPenBlast
+      ? `Rayo Psíquico Penetrante (Rango ${stats.range})`
+      : hasRCE
+      ? `Ataque RANGE (+1 ATQ / +1 DAÑ RCE)`
+      : `Ataque a Distancia (Rango ${stats.range} · ${stats.targets} obj.)`,
+    description: hasPenBlast
+      ? 'RANGE: Ataque a distancia con daño penetrante (ignora reductores estándar).'
+      : `RANGE: Lanza 2d6 + Ataque (${stats.attack}) hasta ${stats.range} casillas.`,
+    costsActionToken: true,
+    canExecute: !rangeBlockedReason,
+    disabledReason: rangeBlockedReason,
+    ruleJustification: costedOkJustification,
+    requiresTarget: 'enemy',
+    attackKind: 'range',
+    isPenetrating: hasPenBlast,
+    powerId: hasPenBlast ? 'penetrating_psychic_blast' : hasRCE ? 'ranged_combat_expert' : undefined,
+  });
 
   // Special Attack / Defense / Damage POWER actions
   if (active.attack === 'pulse_wave') {
+    const pwBlocked =
+      hasBattleFury
+        ? 'Bloqueada por Furia de Batalla (PAC 2026): Pulse Wave es una acción RANGE.'
+        : costedBlockedReason ??
+          (!hasEnemies ? 'No disponible: no hay figuras rivales vivas en mesa.' : undefined);
     actions.push({
       id: 'pulse_wave',
       kind: 'RANGE',
       label: 'Onda de Pulso (Pulse Wave · Rango fijo 4)',
       description: 'RANGE (Rango fijo 4): Ignora poderes de los demás en alcance. Inflige 1 de daño a cada objetivo (o impreso si es 1 solo).',
       costsActionToken: true,
-      canExecute: canTakeCosted,
-      disabledReason: !canTakeCosted ? exhaustedReason : undefined,
+      canExecute: !pwBlocked,
+      disabledReason: pwBlocked,
+      ruleJustification: `PAC 2026 · Rango fijo 4 (${costedOkJustification})`,
       requiresTarget: 'enemy',
       attackKind: 'range',
       isPenetrating: true,
@@ -621,8 +749,11 @@ export function getAvailableUnitActions(
       label: 'Terremoto (Quake)',
       description: 'CLOSE: Ataca a todos los rivales adyacentes (2 daño + Knockback) y destruye todo el terreno destructible adyacente.',
       costsActionToken: true,
-      canExecute: canTakeCosted,
-      disabledReason: !canTakeCosted ? exhaustedReason : undefined,
+      canExecute: canTakeCosted && hasEnemies,
+      disabledReason:
+        costedBlockedReason ??
+        (!hasEnemies ? 'No disponible: no hay figuras rivales vivas en mesa.' : undefined),
+      ruleJustification: `PAC 2026 · CLOSE + destruye terreno destructible (${costedOkJustification})`,
       requiresTarget: 'enemy',
       attackKind: 'close',
       powerId: 'quake',
@@ -632,14 +763,17 @@ export function getAvailableUnitActions(
   if (active.attack === 'incapacitate') {
     actions.push({
       id: 'incapacitate',
-      kind: stats.range > 0 ? 'RANGE' : 'CLOSE',
+      kind: stats.range > 0 && !hasBattleFury ? 'RANGE' : 'CLOSE',
       label: 'Incapacitar (Incapacitate)',
       description: 'Coloca 1 ficha de acción al objetivo golpeado (o 1 daño penetrante si ya tiene 2 fichas).',
       costsActionToken: true,
-      canExecute: canTakeCosted,
-      disabledReason: !canTakeCosted ? exhaustedReason : undefined,
+      canExecute: canTakeCosted && hasEnemies,
+      disabledReason:
+        costedBlockedReason ??
+        (!hasEnemies ? 'No disponible: no hay figuras rivales vivas en mesa.' : undefined),
+      ruleJustification: costedOkJustification,
       requiresTarget: 'enemy',
-      attackKind: stats.range > 0 ? 'range' : 'close',
+      attackKind: stats.range > 0 && !hasBattleFury ? 'range' : 'close',
       powerId: 'incapacitate',
     });
   }
@@ -647,14 +781,17 @@ export function getAvailableUnitActions(
   if (active.attack === 'mind_control') {
     actions.push({
       id: 'mind_control',
-      kind: stats.range > 0 ? 'RANGE' : 'CLOSE',
-      label: 'Control Mental (Mind Control)',
+      kind: stats.range > 0 && !hasBattleFury ? 'RANGE' : 'CLOSE',
+      label: 'Control Mental (Mind Control · Rango mín. 4)',
       description: 'Si impacta, el objetivo se vuelve aliado temporal para mover o atacar.',
       costsActionToken: true,
-      canExecute: canTakeCosted,
-      disabledReason: !canTakeCosted ? exhaustedReason : undefined,
+      canExecute: canTakeCosted && hasEnemies,
+      disabledReason:
+        costedBlockedReason ??
+        (!hasEnemies ? 'No disponible: no hay figuras rivales vivas en mesa.' : undefined),
+      ruleJustification: costedOkJustification,
       requiresTarget: 'enemy',
-      attackKind: stats.range > 0 ? 'range' : 'close',
+      attackKind: stats.range > 0 && !hasBattleFury ? 'range' : 'close',
       powerId: 'mind_control',
     });
   }
@@ -667,7 +804,8 @@ export function getAvailableUnitActions(
       description: 'POWER (Rango mínimo 4): Coloca un aliado u objeto en alcance y línea de visión en otra casilla en rango.',
       costsActionToken: true,
       canExecute: canTakeCosted,
-      disabledReason: !canTakeCosted ? exhaustedReason : undefined,
+      disabledReason: costedBlockedReason,
+      ruleJustification: `PAC 2026 · POWER Rango mín. 4 (${costedOkJustification})`,
       requiresTarget: 'ally',
       powerId: 'telekinesis',
     });
@@ -680,8 +818,11 @@ export function getAvailableUnitActions(
       label: 'Onda de Fuerza (Force Blast · Rango mín. 4)',
       description: 'POWER (Rango mínimo 4): Empuja (Knockback) 1d6 casillas a un rival en alcance y LOF.',
       costsActionToken: true,
-      canExecute: canTakeCosted,
-      disabledReason: !canTakeCosted ? exhaustedReason : undefined,
+      canExecute: canTakeCosted && hasEnemies,
+      disabledReason:
+        costedBlockedReason ??
+        (!hasEnemies ? 'No disponible: no hay figuras rivales vivas en mesa.' : undefined),
+      ruleJustification: `PAC 2026 · POWER Rango mín. 4 (${costedOkJustification})`,
       requiresTarget: 'enemy',
       powerId: 'force_blast',
     });
@@ -695,11 +836,12 @@ export function getAvailableUnitActions(
       description: 'POWER: Lanza 1d6, resta 2 (mín. 0) y cura automáticamente esa cantidad de clics.',
       costsActionToken: true,
       canExecute: canTakeCosted && matchUnit.currentClick > 1,
-      disabledReason: !canTakeCosted
-        ? exhaustedReason
-        : matchUnit.currentClick <= 1
-        ? 'Ya está en clic 1'
-        : undefined,
+      disabledReason:
+        costedBlockedReason ??
+        (matchUnit.currentClick <= 1
+          ? 'No disponible: la figura está sana en Clic 1 (sin daño para curar).'
+          : undefined),
+      ruleJustification: `PAC 2026 · POWER (${costedOkJustification})`,
       requiresTarget: 'none',
       powerId: 'regeneration',
     });
@@ -713,7 +855,8 @@ export function getAvailableUnitActions(
       description: 'POWER: Lanza 1d6 y cura a un aliado adyacente (resultado - 2, mín. 1 si nadie está trabado).',
       costsActionToken: true,
       canExecute: canTakeCosted,
-      disabledReason: !canTakeCosted ? exhaustedReason : undefined,
+      disabledReason: costedBlockedReason,
+      ruleJustification: `PAC 2026 · POWER (${costedOkJustification})`,
       requiresTarget: 'ally',
       powerId: 'support',
     });
@@ -723,11 +866,12 @@ export function getAvailableUnitActions(
     actions.push({
       id: 'barrier',
       kind: 'POWER',
-      label: 'Barrera (Barrier)',
-      description: 'POWER: Coloca hasta 4 marcadores de terreno bloqueante hasta tu próximo turno.',
+      label: 'Barrera (Barrier · Rango mín. 4)',
+      description: 'POWER (Rango mínimo 4): Coloca hasta 4 marcadores de terreno bloqueante hasta tu próximo turno.',
       costsActionToken: true,
       canExecute: canTakeCosted,
-      disabledReason: !canTakeCosted ? exhaustedReason : undefined,
+      disabledReason: costedBlockedReason,
+      ruleJustification: `PAC 2026 · POWER Rango mín. 4 (${costedOkJustification})`,
       requiresTarget: 'none',
       powerId: 'barrier',
     });
@@ -742,7 +886,8 @@ export function getAvailableUnitActions(
       description: 'FREE (Rango mínimo 4): Coloca hasta 6 marcadores de terreno difícil (-1 ATQ a rivales dentro).',
       costsActionToken: false,
       canExecute: !used,
-      disabledReason: used ? 'Ya usado este turno' : undefined,
+      disabledReason: used ? 'Bloqueada (PAC 2026): ya usada una vez en este turno.' : undefined,
+      ruleJustification: 'PAC 2026 · Acción FREE (no gasta ficha ni acción del turno).',
       requiresTarget: 'none',
       powerId: 'smoke_cloud',
     });
@@ -768,7 +913,10 @@ export function getAvailableUnitActions(
             description: sp.description_es ?? sp.description_en,
             costsActionToken: !isFreeOrPassive,
             canExecute: isFreeOrPassive || canTakeCosted,
-            disabledReason: !isFreeOrPassive && !canTakeCosted ? exhaustedReason : undefined,
+            disabledReason: !isFreeOrPassive ? costedBlockedReason : undefined,
+            ruleJustification: isFreeOrPassive
+              ? 'Poder Especial FREE/Pasivo activo en este clic.'
+              : costedOkJustification,
             requiresTarget: 'none',
             rollHint: detectTextRollHint(textForHint),
           });
@@ -788,7 +936,8 @@ export function getAvailableUnitActions(
       description: trait.description_es ?? trait.description_en,
       costsActionToken: isCosted,
       canExecute: !isCosted || canTakeCosted,
-      disabledReason: isCosted && !canTakeCosted ? exhaustedReason : undefined,
+      disabledReason: isCosted ? costedBlockedReason : undefined,
+      ruleJustification: isCosted ? costedOkJustification : 'Trait permanente (activo en todo el dial).',
       requiresTarget: 'none',
       rollHint: detectTextRollHint(textForHint),
     });

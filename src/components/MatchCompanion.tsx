@@ -3,23 +3,24 @@
 import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import Link from 'next/link';
 import {
+  AlertTriangle,
+  Backpack,
   Ban,
   BookOpen,
   Bot,
   CheckCircle2,
-  Clock,
   Coins,
   Compass,
   Crown,
   Dices,
+  Flag,
   Flame,
   Heart,
   History,
   Loader2,
-  Minus,
-  Pause,
-  Play,
-  Plus,
+  Lock,
+  MapPin,
+  Package,
   RotateCcw,
   Shield,
   SkipForward,
@@ -28,7 +29,6 @@ import {
   Sparkles,
   Star,
   Sun,
-  Swords,
   Target,
   Trophy,
   UserPlus,
@@ -46,6 +46,7 @@ import {
   calculateDamageAfterReducers,
   calculateDefenderEffectiveDefense,
   ContextualUnitAction,
+  describeClickPowersSummary,
   flipCoin,
   getActivePowerIds,
   getAvailableUnitActions,
@@ -53,6 +54,7 @@ import {
   rollDie,
 } from '@/lib/match-rules';
 import {
+  EquippedItem,
   MatchLogEntry,
   MatchPhase,
   MatchPlayerState,
@@ -65,6 +67,7 @@ import { InteractiveDial } from './InteractiveDial';
 import { DiceRoller, HeroClixDieFace } from './DiceRoller';
 import { MatchSetupMenu } from './MatchSetupMenu';
 import { AiJudgeChat } from './AiJudgeChat';
+import { MatchTimer } from './MatchTimer';
 
 interface MatchCompanionProps {
   units: Unit[];
@@ -73,11 +76,42 @@ interface MatchCompanionProps {
 const SLOTS: PowerSlot[] = ['speed', 'attack', 'defense', 'damage'];
 const EMPTY_MODIFIERS: MatchStatModifiers = { speed: 0, attack: 0, defense: 0, damage: 0 };
 
-function formatTimer(seconds: number): string {
-  const s = Math.max(0, seconds);
-  const mins = Math.floor(s / 60);
-  const secs = s % 60;
-  return `${String(mins).padStart(2, '0')}:${String(secs).padStart(2, '0')}`;
+const EQUIPMENT_PRESETS: Array<{
+  name: string;
+  effect: string;
+  modifiers?: Partial<MatchStatModifiers>;
+}> = [
+  { name: 'Objeto Ligero', effect: '+1 daño cuerpo a cuerpo / arrojadizo', modifiers: { damage: 1 } },
+  { name: 'Objeto Pesado', effect: '+2 daño (requiere Super Strength para levantar)', modifiers: { damage: 2 } },
+  { name: 'Escudo / Armadura', effect: '+1 Defensa por equipamiento del mapa', modifiers: { defense: 1 } },
+  { name: 'Arma de Energía', effect: '+1 Ataque por equipamiento del mapa', modifiers: { attack: 1 } },
+  { name: 'Propulsor / Botas', effect: '+1 Velocidad por equipamiento del mapa', modifiers: { speed: 1 } },
+  { name: 'Reliquia del Mapa', effect: 'Habilidad especial de objeto equipado', modifiers: {} },
+];
+
+function combineUnitModifiers(mu: MatchUnitState): MatchStatModifiers {
+  const base = mu.modifiers ?? EMPTY_MODIFIERS;
+  let speed = base.speed ?? 0;
+  let attack = base.attack ?? 0;
+  let defense = base.defense ?? 0;
+  let damage = base.damage ?? 0;
+  for (const item of mu.equippedItems ?? []) {
+    speed += item.modifiers?.speed ?? 0;
+    attack += item.modifiers?.attack ?? 0;
+    defense += item.modifiers?.defense ?? 0;
+    damage += item.modifiers?.damage ?? 0;
+  }
+  return { speed, attack, defense, damage };
+}
+
+function formatItemModifiers(mods?: Partial<MatchStatModifiers>): string {
+  if (!mods) return '';
+  const parts: string[] = [];
+  if (mods.speed) parts.push(`${mods.speed > 0 ? '+' : ''}${mods.speed} VEL`);
+  if (mods.attack) parts.push(`${mods.attack > 0 ? '+' : ''}${mods.attack} ATQ`);
+  if (mods.defense) parts.push(`${mods.defense > 0 ? '+' : ''}${mods.defense} DEF`);
+  if (mods.damage) parts.push(`${mods.damage > 0 ? '+' : ''}${mods.damage} DAÑ`);
+  return parts.join(' · ');
 }
 
 function playAlertBeep(urgent = false) {
@@ -118,6 +152,9 @@ interface PendingAttackResolution {
   attackKind: 'close' | 'range';
   actionLabel: string;
   isPenetrating: boolean;
+  damageType: 'normal' | 'penetrating' | 'unavoidable';
+  manualDamageDelta: number;
+  manualDamageNotes: string[];
   dice: [number, number];
   attackStat: number;
   totalAttack: number;
@@ -157,16 +194,9 @@ export function MatchCompanion({ units }: MatchCompanionProps) {
     showToast,
   } = useApp();
 
-  // Isolated local timer state (avoids re-rendering AppProvider & spamming localStorage every second)
-  const [localTimerSec, setLocalTimerSec] = useState<number>(
-    matchSession?.timerSecondsRemaining ?? 50 * 60
-  );
-  const [timerRunning, setTimerRunning] = useState(false);
   const [soundEnabled, setSoundEnabled] = useState(true);
   const [wakeLockActive, setWakeLockActive] = useState(false);
   const wakeLockRef = useRef<{ release: () => Promise<void> } | null>(null);
-  const warnedFiveMinRef = useRef(false);
-  const warnedZeroRef = useRef(false);
   const sessionStartKeyRef = useRef<string | null>(null);
 
   const [selectedInstanceId, setSelectedInstanceId] = useState<string | null>(null);
@@ -176,7 +206,22 @@ export function MatchCompanion({ units }: MatchCompanionProps) {
   const [pacSearch, setPacSearch] = useState('');
   const [showDice, setShowDice] = useState(true);
   const [showModifiers, setShowModifiers] = useState(false);
+  const [showMapPanel, setShowMapPanel] = useState(true);
+  const [mapPanelTab, setMapPanelTab] = useState<'damage' | 'heal' | 'equip'>('damage');
+  const [showBlockedActions, setShowBlockedActions] = useState(true);
   const [showLog, setShowLog] = useState(true);
+  const [endMatchModalOpen, setEndMatchModalOpen] = useState(false);
+  const autoEndedRef = useRef(false);
+
+  // External / Map damage & custom equipment form states
+  const [extDamageAmount, setExtDamageAmount] = useState<number>(1);
+  const [extDamageType, setExtDamageType] = useState<'normal' | 'penetrating' | 'unavoidable'>('normal');
+  const [extDamageReason, setExtDamageReason] = useState<string>('Terreno / Evento del mapa');
+  const [customEquipName, setCustomEquipName] = useState<string>('');
+  const [customEquipEffect, setCustomEquipEffect] = useState<string>('');
+  const [customEquipSlot, setCustomEquipSlot] = useState<PowerSlot | 'none'>('damage');
+  const [customEquipDelta, setCustomEquipDelta] = useState<number>(1);
+
   const [addUnitModalFor, setAddUnitModalFor] = useState<'p1' | 'p2' | null>(null);
   const [modalQuery, setModalQuery] = useState('');
   const [modalResults, setModalResults] = useState<Unit[]>([]);
@@ -195,27 +240,47 @@ export function MatchCompanion({ units }: MatchCompanionProps) {
   const [detailedUnits, setDetailedUnits] = useState<Record<string, Unit>>({});
   const attemptedFetchRef = useRef<Set<string>>(new Set());
 
-  // Reset local timer and alert refs whenever a brand new match starts
+  // Reset UI selections whenever a genuinely brand-new match session starts
+  const firstLogId = matchSession?.log?.[matchSession.log.length - 1]?.id ?? 'init';
   const sessionIdentity = matchSession
-    ? `${matchSession.teamName}-${matchSession.timerDurationSeconds}`
+    ? `${firstLogId}-${matchSession.teamName}-${matchSession.timerDurationSeconds}`
     : null;
   useEffect(() => {
     if (!matchSession) {
       sessionStartKeyRef.current = null;
-      setTimerRunning(false);
       return;
     }
     if (sessionStartKeyRef.current !== sessionIdentity) {
       sessionStartKeyRef.current = sessionIdentity;
-      setLocalTimerSec(matchSession.timerSecondsRemaining);
-      warnedFiveMinRef.current = matchSession.timerSecondsRemaining <= 300;
-      warnedZeroRef.current = matchSession.timerSecondsRemaining <= 0;
-      setTimerRunning(false);
       setActiveAction(null);
       setPendingAttack(null);
       setLeadershipSuccessUnitId(null);
+      setEndMatchModalOpen(false);
+      autoEndedRef.current = false;
     }
   }, [matchSession, sessionIdentity]);
+
+  // Auto-open Victory Summary once when an entire opposing force is KO'd
+  const bothSidesHaveUnits = Boolean(
+    matchSession?.players &&
+      matchSession.players[0].units.length > 0 &&
+      matchSession.players[1].units.length > 0
+  );
+  const anySideEliminated = Boolean(
+    bothSidesHaveUnits &&
+      matchSession?.players &&
+      (matchSession.players[0].units.every((u) => u.isKO) ||
+        matchSession.players[1].units.every((u) => u.isKO))
+  );
+  useEffect(() => {
+    if (anySideEliminated && !autoEndedRef.current) {
+      autoEndedRef.current = true;
+      setEndMatchModalOpen(true);
+      if (soundEnabled) playAlertBeep(true);
+    } else if (!anySideEliminated) {
+      autoEndedRef.current = false;
+    }
+  }, [anySideEliminated, soundEnabled]);
 
   // Unified unit catalog map (seed + offline cache + fetched details + emulated custom units)
   const unitMap = useMemo(() => {
@@ -283,31 +348,20 @@ export function MatchCompanion({ units }: MatchCompanionProps) {
     };
   }, [allMatchUnitIdsKey, detailedUnits, getLocalUnit, cacheUnitOffline]);
 
-  // Isolated 1s timer tick (does not touch AppContext every second!)
-  useEffect(() => {
-    if (!timerRunning || !matchSession) return;
-    const id = setInterval(() => {
-      setLocalTimerSec((prev) => Math.max(0, prev - 1));
-    }, 1000);
-    return () => clearInterval(id);
-  }, [timerRunning, matchSession]);
+  const handleTimerSync = useCallback(
+    (seconds: number) => {
+      updateMatchSession((p) => ({ ...p, timerSecondsRemaining: seconds }));
+    },
+    [updateMatchSession]
+  );
 
-  // Timer audio/vibration alerts at 5:00 and 0:00
-  useEffect(() => {
-    if (!timerRunning || !matchSession) return;
-    if (localTimerSec <= 300 && localTimerSec > 0 && !warnedFiveMinRef.current) {
-      warnedFiveMinRef.current = true;
-      if (soundEnabled) playAlertBeep(false);
-      showToast('⏱️ ¡Quedan 5 minutos de ronda!');
-    }
-    if (localTimerSec === 0 && !warnedZeroRef.current) {
-      warnedZeroRef.current = true;
-      setTimerRunning(false);
-      updateMatchSession((p) => ({ ...p, timerSecondsRemaining: 0 }));
-      if (soundEnabled) playAlertBeep(true);
-      showToast('🔔 ¡Tiempo de ronda finalizado (00:00)!');
-    }
-  }, [localTimerSec, timerRunning, matchSession, soundEnabled, showToast, updateMatchSession]);
+  const handleTimerAlert = useCallback(
+    (urgent: boolean, message: string) => {
+      if (soundEnabled) playAlertBeep(urgent);
+      showToast(message);
+    },
+    [soundEnabled, showToast]
+  );
 
   // Search modal for adding figures mid-match
   useEffect(() => {
@@ -451,7 +505,6 @@ export function MatchCompanion({ units }: MatchCompanionProps) {
         activePlayerId: nextActive,
         phase: patch.nextPhase ?? prev.phase ?? 'beginning',
         actionsUsedThisTurn: nextActions,
-        timerSecondsRemaining: localTimerSec,
         players: [next1, next2],
         units: next1.units,
         log: nextLog,
@@ -534,8 +587,85 @@ export function MatchCompanion({ units }: MatchCompanionProps) {
 
   const contextualActions =
     activeUnitCatalog && validSelectedUnit && isSelectedOwnedByActivePlayer
-      ? getAvailableUnitActions(activeUnitCatalog, validSelectedUnit)
+      ? getAvailableUnitActions(activeUnitCatalog, validSelectedUnit, {
+          actionsUsed,
+          actionLimit,
+          hasLivingEnemies: opponentPlayer.units.some((u) => !u.isKO),
+          hasLivingAllies: activePlayer.units.some(
+            (u) => !u.isKO && u.instanceId !== validSelectedUnit.instanceId
+          ),
+        })
       : [];
+
+  const availableActions = contextualActions.filter((a) => a.canExecute);
+  const blockedActions = contextualActions.filter((a) => !a.canExecute);
+
+  // Determine match winner & summary for End-of-Match modal
+  const p1AllKO = p1.units.length > 0 && p1.units.every((u) => u.isKO);
+  const p2AllKO = p2.units.length > 0 && p2.units.every((u) => u.isKO);
+  const matchWinnerInfo = (() => {
+    if (bothSidesHaveUnits && p1AllKO && !p2AllKO) {
+      return {
+        winnerName: p2.name,
+        reason: `Eliminación total de la fuerza de ${p1.name}`,
+        isTie: false,
+      };
+    }
+    if (bothSidesHaveUnits && p2AllKO && !p1AllKO) {
+      return {
+        winnerName: p1.name,
+        reason: `Eliminación total de la fuerza de ${p2.name}`,
+        isTie: false,
+      };
+    }
+    if (p1VP > p2VP) {
+      return {
+        winnerName: p1.name,
+        reason: `Mayor puntaje de victoria (${p1VP} PV vs ${p2VP} PV)`,
+        isTie: false,
+      };
+    }
+    if (p2VP > p1VP) {
+      return {
+        winnerName: p2.name,
+        reason: `Mayor puntaje de victoria (${p2VP} PV vs ${p1VP} PV)`,
+        isTie: false,
+      };
+    }
+    return {
+      winnerName: 'Empate',
+      reason: `Igualados en ${p1VP} PV`,
+      isTie: true,
+    };
+  })();
+
+  const handleFinishMatch = () => {
+    const summary = matchWinnerInfo.isTie
+      ? `Partida finalizada en EMPATE (${p1VP} - ${p2VP} PV) en Turno #${matchSession.turnNumber}.`
+      : `🏆 Partida finalizada · Ganador: ${matchWinnerInfo.winnerName} (${matchWinnerInfo.reason}).`;
+    updateMatchSession((prev) => ({
+      ...prev,
+      finished: true,
+      winnerSummary: summary,
+      log: [
+        {
+          id: `log-end-${Date.now()}`,
+          timestamp: new Date().toLocaleTimeString('es-AR', {
+            hour: '2-digit',
+            minute: '2-digit',
+            second: '2-digit',
+          }),
+          turn: prev.turnNumber,
+          playerName: 'Partida',
+          category: 'system' as const,
+          message: summary,
+        },
+        ...(prev.log ?? []),
+      ].slice(0, 80),
+    }));
+    setEndMatchModalOpen(true);
+    showToast(summary);
+  };
 
   // Phase 1: Execute Leadership (rolls 1d6, on 5-6 opens ally token removal!)
   const handleRunLeadership = (leader: MatchUnitState) => {
@@ -642,21 +772,42 @@ export function MatchCompanion({ units }: MatchCompanionProps) {
     );
   };
 
-  // Direct click / damage controls with STOP protection & KO detection
+  // Direct click / damage controls with STOP protection, power announcements & KO equipment drop
   const setUnitClick = (mu: MatchUnitState, nextClick: number, maxClicks: number) => {
     const isKO = nextClick > maxClicks;
+    const cat = unitMap.get(mu.unitId);
+    const powersNote =
+      !isKO && cat ? describeClickPowersSummary(cat, nextClick, mu.outwittedSlots).join(', ') : '';
+    const droppedItems = isKO ? mu.equippedItems ?? [] : [];
+    const dropMsg =
+      droppedItems.length > 0
+        ? ` 🎒 Soltó en el mapa: ${droppedItems.map((i) => i.name).join(', ')} (Regla 2026).`
+        : '';
+
     updateUnitInAnyPlayer(
       mu.instanceId,
-      (u) => ({ ...u, currentClick: nextClick, isKO }),
+      (u) => ({
+        ...u,
+        currentClick: nextClick,
+        isKO,
+        equippedItems: isKO ? [] : u.equippedItems,
+      }),
       {
         log: {
           category: isKO ? 'ko' : 'damage',
           message: isKO
-            ? `💀 ${mu.name} quedó en KO (${mu.points} PV para el rival).`
-            : `${mu.name} giró al clic ${nextClick}/${maxClicks}.`,
+            ? `💀 ${mu.name} quedó en KO (${mu.points} PV para el rival).${dropMsg}`
+            : `${mu.name} pasó al clic ${nextClick}/${maxClicks}${
+                powersNote ? ` · Poderes activos: ${powersNote}` : ''
+              }.`,
         },
       }
     );
+    if (!isKO && powersNote && nextClick !== mu.currentClick) {
+      showToast(`${mu.name} C${nextClick}: ${powersNote}`);
+    } else if (isKO && dropMsg) {
+      showToast(`💀 ${mu.name} KO · Soltó objeto(s) en el mapa`);
+    }
   };
 
   const applyDamageWithStop = (mu: MatchUnitState, amount: number, reason?: string) => {
@@ -671,25 +822,158 @@ export function MatchCompanion({ units }: MatchCompanionProps) {
       mu.currentClick,
       amount
     );
+    const powersNote = !isKO
+      ? describeClickPowersSummary(cat, nextClick, mu.outwittedSlots).join(', ')
+      : '';
+    const droppedItems = isKO ? mu.equippedItems ?? [] : [];
+    const dropMsg =
+      droppedItems.length > 0
+        ? ` 🎒 Soltó en el mapa: ${droppedItems.map((i) => i.name).join(', ')} (Regla 2026).`
+        : '';
+
     updateUnitInAnyPlayer(
       mu.instanceId,
-      (u) => ({ ...u, currentClick: nextClick, isKO }),
+      (u) => ({
+        ...u,
+        currentClick: nextClick,
+        isKO,
+        equippedItems: isKO ? [] : u.equippedItems,
+      }),
       {
         log: {
           category: isKO ? 'ko' : 'damage',
           message: isKO
-            ? `💀 ${mu.name} recibió ${amount} daño${reason ? ` (${reason})` : ''} → ¡KO! (+${mu.points} PV)`
+            ? `💀 ${mu.name} recibió ${amount} daño${reason ? ` (${reason})` : ''} → ¡KO! (+${mu.points} PV).${dropMsg}`
             : hitStopClick !== null
-            ? `🛑 ${mu.name} recibió ${amount} daño${reason ? ` (${reason})` : ''} → ¡FRENO EN STOP (Clic ${hitStopClick})!`
-            : `${mu.name} recibió ${amount} daño${reason ? ` (${reason})` : ''} → Clic ${nextClick}/${cat.dial.length}.`,
+            ? `🛑 ${mu.name} recibió ${amount} daño${reason ? ` (${reason})` : ''} → ¡FRENO EN STOP (Clic ${hitStopClick})! Poderes: ${powersNote}`
+            : `${mu.name} recibió ${amount} daño${reason ? ` (${reason})` : ''} → Clic ${nextClick}/${cat.dial.length} · Poderes: ${powersNote}`,
         },
       }
     );
     if (hitStopClick !== null) {
-      showToast(`🛑 ¡STOP click en ${mu.name} (clic ${hitStopClick})!`);
+      showToast(`🛑 ¡STOP clic ${hitStopClick} en ${mu.name}! (${powersNote})`);
     } else if (isKO) {
-      showToast(`💀 ¡${mu.name} KO! +${mu.points} PV`);
+      showToast(`💀 ¡${mu.name} KO! +${mu.points} PV${droppedItems.length ? ' (soltó equipo)' : ''}`);
+    } else if (powersNote) {
+      showToast(`${mu.name} → C${nextClick}: ${powersNote}`);
     }
+  };
+
+  // External / Map damage (knockback crash, destroyed terrain, map hazard) with reducer awareness!
+  const handleApplyExternalDamage = (
+    mu: MatchUnitState,
+    rawAmount: number,
+    damageType: 'normal' | 'penetrating' | 'unavoidable',
+    reason: string
+  ) => {
+    const cat = unitMap.get(mu.unitId);
+    if (!cat || !cat.dial.length) {
+      showToast('Esperá a que cargue el dial de la figura');
+      return;
+    }
+    if (mu.isKO) {
+      showToast(`${mu.name} ya está en KO`);
+      return;
+    }
+    const clickObj = cat.dial.find((d) => d.click === mu.currentClick) ?? null;
+    if (damageType === 'unavoidable') {
+      applyDamageWithStop(mu, rawAmount, `${reason} · inevitable`);
+      return;
+    }
+    const { finalDamage, reducerNote } = calculateDamageAfterReducers(
+      rawAmount,
+      damageType === 'penetrating',
+      clickObj,
+      mu.outwittedSlots,
+      false
+    );
+    if (finalDamage <= 0) {
+      mutateMatch(
+        () => ({}),
+        {
+          category: 'damage',
+          message: `🛡️ ${mu.name} redujo a 0 el daño externo de ${rawAmount} (${reason}${
+            reducerNote ? ` · ${reducerNote}` : ''
+          }).`,
+        }
+      );
+      showToast(`🛡️ ${mu.name} redujo el daño (${reason}) a 0`);
+      return;
+    }
+    applyDamageWithStop(
+      mu,
+      finalDamage,
+      `${reason}${damageType === 'penetrating' ? ' · penetrante' : ''}${
+        reducerNote ? ` · ${reducerNote}` : ''
+      }`
+    );
+  };
+
+  // External / Map healing (works even to revive from KO if a special map effect revives)
+  const handleExternalHeal = (mu: MatchUnitState, healClicks: number, reason: string) => {
+    const cat = unitMap.get(mu.unitId);
+    if (!cat || !cat.dial.length) return;
+    const baseClick = mu.isKO ? cat.dial.length + 1 : mu.currentClick;
+    const nextClick = Math.max(1, baseClick - healClicks);
+    const powersNote = describeClickPowersSummary(cat, nextClick, mu.outwittedSlots).join(', ');
+    updateUnitInAnyPlayer(
+      mu.instanceId,
+      (u) => ({ ...u, currentClick: nextClick, isKO: false }),
+      {
+        log: {
+          category: 'power',
+          message: `💚 Curación (${reason}): ${mu.name} curó ${healClicks} clic(s) → Clic ${nextClick}/${cat.dial.length} · Poderes: ${powersNote}`,
+        },
+      }
+    );
+    showToast(`💚 ${mu.name} curó a C${nextClick}: ${powersNote}`);
+  };
+
+  // Equip / Unequip Map Objects (2026 Rules)
+  const handleEquipItem = (
+    mu: MatchUnitState,
+    item: Omit<EquippedItem, 'id'>
+  ) => {
+    const newItem: EquippedItem = {
+      id: `eq-${Date.now()}-${Math.random().toString(36).slice(2, 5)}`,
+      ...item,
+    };
+    const modTxt = formatItemModifiers(item.modifiers);
+    updateUnitInAnyPlayer(
+      mu.instanceId,
+      (u) => ({
+        ...u,
+        equippedItems: [...(u.equippedItems ?? []), newItem],
+      }),
+      {
+        log: {
+          category: 'power',
+          message: `🎒 ${mu.name} equipó "${item.name}"${modTxt ? ` (${modTxt})` : ''}${
+            item.effect ? ` — ${item.effect}` : ''
+          } [Regla 2026].`,
+        },
+      }
+    );
+    showToast(`🎒 ${mu.name} equipó ${item.name}`);
+  };
+
+  const handleUnequipItem = (mu: MatchUnitState, itemId: string) => {
+    const target = (mu.equippedItems ?? []).find((i) => i.id === itemId);
+    if (!target) return;
+    updateUnitInAnyPlayer(
+      mu.instanceId,
+      (u) => ({
+        ...u,
+        equippedItems: (u.equippedItems ?? []).filter((i) => i.id !== itemId),
+      }),
+      {
+        log: {
+          category: 'power',
+          message: `📦 ${mu.name} soltó "${target.name}" en el mapa (Regla 2026: Unequip deja el objeto en el mapa, no lo destruye).`,
+        },
+      }
+    );
+    showToast(`📦 ${target.name} soltado en el mapa`);
   };
 
   // Execute Contextual Action from Dial!
@@ -785,6 +1069,11 @@ export function MatchCompanion({ units }: MatchCompanionProps) {
         const healed = Math.max(0, d - 2);
         const nextClick = Math.max(1, validSelectedUnit.currentClick - healed);
         const nextTokens = Math.min(2, validSelectedUnit.actionTokens + 1) as 0 | 1 | 2;
+        const powersNote = describeClickPowersSummary(
+          activeUnitCatalog,
+          nextClick,
+          validSelectedUnit.outwittedSlots
+        ).join(', ');
         updateUnitInAnyPlayer(
           validSelectedUnit.instanceId,
           (u) => ({
@@ -797,13 +1086,13 @@ export function MatchCompanion({ units }: MatchCompanionProps) {
             actionsUsedDelta: 1,
             log: {
               category: 'power',
-              message: `Regeneración (${validSelectedUnit.name}): lanzó 1d6 → [${d}]. Curó ${healed} clic(s) → Clic ${nextClick}. (+1 ficha)`,
+              message: `Regeneración (${validSelectedUnit.name}): lanzó 1d6 → [${d}]. Curó ${healed} clic(s) → Clic ${nextClick} · Poderes: ${powersNote}. (+1 ficha)`,
             },
           }
         );
         showToast(
           healed > 0
-            ? `💚 Regeneración [${d}]: curó ${healed} clic(s)`
+            ? `💚 Regeneración [${d}]: curó ${healed} clic(s) → C${nextClick}`
             : `Regeneración [${d}]: sin curación`
         );
         return;
@@ -1016,7 +1305,7 @@ export function MatchCompanion({ units }: MatchCompanionProps) {
           actionsUsedDelta: 1,
           log: {
             category: 'power',
-            message: `🌀 Telequinesis (${validSelectedUnit.name}): reposicionó a ${targetUnitState.name} hasta 6 casillas.`,
+            message: `🌀 Telequinesis (${validSelectedUnit.name}): reposicionó a ${targetUnitState.name} en rango mínimo 4.`,
           },
         }
       );
@@ -1124,6 +1413,9 @@ export function MatchCompanion({ units }: MatchCompanionProps) {
       attackKind,
       actionLabel: activeAction.label,
       isPenetrating: Boolean(activeAction.isPenetrating),
+      damageType: activeAction.isPenetrating ? 'penetrating' : 'normal',
+      manualDamageDelta: 0,
+      manualDamageNotes: [],
       dice: [d1, d2],
       attackStat: effectiveAtk,
       totalAttack,
@@ -1194,13 +1486,34 @@ export function MatchCompanion({ units }: MatchCompanionProps) {
       ? defenderCatalog.dial.find((d) => d.click === defenderState.currentClick) ?? null
       : null;
 
-    const { finalDamage, reducerNote } = calculateDamageAfterReducers(
-      pendingAttack.rawDamage,
-      pendingAttack.isPenetrating,
-      defenderClick,
-      defenderState.outwittedSlots,
-      Boolean(pendingAttack.imperviousSaved)
+    const effectiveRawDamage = Math.max(
+      0,
+      pendingAttack.rawDamage + pendingAttack.manualDamageDelta
     );
+    const manualModTag =
+      pendingAttack.manualDamageDelta !== 0 || pendingAttack.manualDamageNotes.length > 0
+        ? ` [Ajuste mesa: ${pendingAttack.manualDamageDelta >= 0 ? '+' : ''}${
+            pendingAttack.manualDamageDelta
+          }${
+            pendingAttack.manualDamageNotes.length > 0
+              ? ` · ${pendingAttack.manualDamageNotes.join(', ')}`
+              : ''
+          }]`
+        : '';
+
+    const { finalDamage, reducerNote } =
+      pendingAttack.damageType === 'unavoidable'
+        ? {
+            finalDamage: effectiveRawDamage,
+            reducerNote: 'Daño inevitable (ignora reductores)',
+          }
+        : calculateDamageAfterReducers(
+            effectiveRawDamage,
+            pendingAttack.damageType === 'penetrating',
+            defenderClick,
+            defenderState.outwittedSlots,
+            Boolean(pendingAttack.imperviousSaved)
+          );
 
     const redirectPrefix = pendingAttack.mastermindTargetId ? 'vía Mastermind · ' : '';
 
@@ -1208,14 +1521,16 @@ export function MatchCompanion({ units }: MatchCompanionProps) {
       applyDamageWithStop(
         defenderState,
         finalDamage,
-        `${redirectPrefix}${pendingAttack.attackerName}${reducerNote ? ` · ${reducerNote}` : ''}`
+        `${redirectPrefix}${pendingAttack.attackerName}${manualModTag}${
+          reducerNote ? ` · ${reducerNote}` : ''
+        }`
       );
     } else {
       mutateMatch(
         () => ({}),
         {
           category: 'damage',
-          message: `🛡️ ${defenderState.name} redujo todo el daño a 0 (${reducerNote ?? 'Defensa'}).`,
+          message: `🛡️ ${defenderState.name} redujo todo el daño a 0 (${reducerNote ?? 'Defensa'}${manualModTag}).`,
         }
       );
       showToast(`${defenderState.name} redujo el daño a 0`);
@@ -1240,7 +1555,7 @@ export function MatchCompanion({ units }: MatchCompanionProps) {
   };
 
   // Probability Control / TTPC reroll on pendingAttack!
-  const handleProbReroll = () => {
+  const handleProbReroll = (useTtpc = false) => {
     if (!pendingAttack || pendingAttack.applied) return;
     const d1 = rollDie(6);
     const d2 = rollDie(6);
@@ -1252,10 +1567,22 @@ export function MatchCompanion({ units }: MatchCompanionProps) {
     const nextRawDamage = pendingAttack.baseRawDamage + (isCrit ? 1 : 0);
 
     mutateMatch(
-      () => ({}),
+      (c1, c2) => {
+        if (!useTtpc) return {};
+        return {
+          p1:
+            activePlayerId === 'p1'
+              ? { ...c1, ttpcUsed: Math.min(c1.ttpcTotal, c1.ttpcUsed + 1) }
+              : c1,
+          p2:
+            activePlayerId === 'p2'
+              ? { ...c2, ttpcUsed: Math.min(c2.ttpcTotal, c2.ttpcUsed + 1) }
+              : c2,
+        };
+      },
       {
         category: 'dice',
-        message: `🔮 Probability Control / TTPC: re-tirada 2d6 → [${d1},${d2}] + ${pendingAttack.attackStat} = ${totalAttack} vs Def ${pendingAttack.defenderDefense} → ${
+        message: `🔮 ${useTtpc ? 'TTPC (Theme Team Prob)' : 'Probability Control'}: re-tirada 2d6 → [${d1},${d2}] + ${pendingAttack.attackStat} = ${totalAttack} vs Def ${pendingAttack.defenderDefense} → ${
           isCrit
             ? `🔥 ¡CRITICAL HIT! (Doble 6 · ${nextRawDamage} daño)`
             : isCritMiss
@@ -1544,10 +1871,15 @@ export function MatchCompanion({ units }: MatchCompanionProps) {
             </button>
             <button
               type="button"
-              onClick={() => {
-                setTimerRunning(false);
-                clearMatchSession();
-              }}
+              onClick={handleFinishMatch}
+              className="inline-flex items-center gap-1 px-2.5 py-2 rounded-xl bg-emerald-500/15 hover:bg-emerald-500/30 border border-emerald-500/40 text-emerald-200 text-xs font-bold"
+              title="Finalizar partida y ver resumen de victoria"
+            >
+              <Flag className="w-3.5 h-3.5" /> Finalizar
+            </button>
+            <button
+              type="button"
+              onClick={clearMatchSession}
               className="inline-flex items-center gap-1 px-2.5 py-2 rounded-xl bg-surface-800 hover:bg-rose-950 border border-surface-700 text-slate-300 hover:text-rose-300 text-xs font-bold"
               title="Salir y volver al menú de jugadores"
             >
@@ -1581,50 +1913,14 @@ export function MatchCompanion({ units }: MatchCompanionProps) {
             ))}
           </div>
 
-          <div className="lg:col-span-3 flex items-center justify-between gap-2 bg-surface-950 border border-surface-800 rounded-xl px-3 py-1.5">
-            <div className="flex items-center gap-1.5">
-              <Clock className="w-3.5 h-3.5 text-slate-400" />
-              <span
-                className={`font-mono font-black text-base ${
-                  localTimerSec < 300 ? 'text-rose-400 animate-pulse' : 'text-white'
-                }`}
-              >
-                {formatTimer(localTimerSec)}
-              </span>
-            </div>
-            <div className="flex items-center gap-1">
-              <button
-                type="button"
-                onClick={() => {
-                  if (timerRunning) {
-                    updateMatchSession((p) => ({ ...p, timerSecondsRemaining: localTimerSec }));
-                  }
-                  setTimerRunning((r) => !r);
-                }}
-                className={`p-1.5 rounded-lg font-bold ${
-                  timerRunning ? 'bg-amber-500 text-slate-950' : 'bg-emerald-500 text-slate-950'
-                }`}
-              >
-                {timerRunning ? <Pause className="w-3.5 h-3.5" /> : <Play className="w-3.5 h-3.5" />}
-              </button>
-              <button
-                type="button"
-                onClick={() => {
-                  setTimerRunning(false);
-                  warnedFiveMinRef.current = false;
-                  warnedZeroRef.current = false;
-                  setLocalTimerSec(matchSession.timerDurationSeconds);
-                  updateMatchSession((p) => ({
-                    ...p,
-                    timerSecondsRemaining: p.timerDurationSeconds,
-                  }));
-                }}
-                className="p-1.5 rounded-lg bg-surface-800 text-slate-300"
-              >
-                <RotateCcw className="w-3.5 h-3.5" />
-              </button>
-            </div>
-          </div>
+          <MatchTimer
+            sessionKey={sessionIdentity ?? 'match'}
+            initialSeconds={matchSession.timerSecondsRemaining}
+            durationSeconds={matchSession.timerDurationSeconds}
+            soundEnabled={soundEnabled}
+            onSyncSeconds={handleTimerSync}
+            onAlert={handleTimerAlert}
+          />
 
           <button
             type="button"
@@ -1635,7 +1931,22 @@ export function MatchCompanion({ units }: MatchCompanionProps) {
           </button>
         </div>
 
-        {/* Live Moment-by-Moment Turn Guide Banner */}
+          {/* Live Moment-by-Moment Turn Guide Banner */}
+        {matchSession.finished && matchSession.winnerSummary && (
+          <div className="p-3 rounded-xl bg-emerald-500/15 border border-emerald-400/60 flex flex-wrap items-center justify-between gap-2 text-xs">
+            <span className="font-black text-emerald-200 flex items-center gap-1.5">
+              <Trophy className="w-4 h-4 text-amber-300" /> {matchSession.winnerSummary}
+            </span>
+            <button
+              type="button"
+              onClick={() => setEndMatchModalOpen(true)}
+              className="px-3 py-1 rounded-lg bg-emerald-500 text-slate-950 font-black"
+            >
+              Ver Resumen Final
+            </button>
+          </div>
+        )}
+
         <div className="p-3 rounded-xl bg-gradient-to-r from-sky-950/60 via-surface-950 to-indigo-950/50 border border-sky-500/35 flex flex-wrap items-center justify-between gap-2 text-xs">
           <div className="flex items-start gap-2 min-w-0 flex-1">
             <Compass className="w-4 h-4 text-sky-400 shrink-0 mt-0.5" />
@@ -1950,7 +2261,7 @@ export function MatchCompanion({ units }: MatchCompanionProps) {
                             </div>
                           </div>
 
-                          {/* Live 4-Stat Colored Mini-Dial Position */}
+                          {/* Live 4-Stat Colored Mini-Dial Position (includes Perplex + Equipment) */}
                           {!mu.isKO && clickObj && (
                             <div className="grid grid-cols-4 gap-1 text-center font-mono">
                               {(
@@ -1963,11 +2274,11 @@ export function MatchCompanion({ units }: MatchCompanionProps) {
                               ).map(([slot, shortLbl]) => {
                                 const cell = clickObj[slot];
                                 const st = POWER_COLOR_STYLES[cell.color];
-                                const mod = mu.modifiers?.[slot] ?? 0;
+                                const totalMod = combineUnitModifiers(mu)[slot];
                                 const outwitted = mu.outwittedSlots?.includes(slot);
                                 const val =
                                   typeof cell.value === 'number'
-                                    ? Math.max(0, cell.value + mod)
+                                    ? Math.max(0, cell.value + totalMod)
                                     : cell.value ?? '-';
                                 return (
                                   <div
@@ -1975,7 +2286,7 @@ export function MatchCompanion({ units }: MatchCompanionProps) {
                                     className={`rounded-lg py-0.5 px-1 border ${st.bg} ${st.text} ${st.border} ${
                                       outwitted ? 'opacity-50 line-through' : ''
                                     }`}
-                                    title={`${SLOT_LABELS_ES[slot]}: ${val}${mod ? ` (${mod > 0 ? `+${mod}` : mod})` : ''}`}
+                                    title={`${SLOT_LABELS_ES[slot]}: ${val}${totalMod ? ` (${totalMod > 0 ? `+${totalMod}` : totalMod})` : ''}`}
                                   >
                                     <span className="block text-[8px] font-sans font-bold opacity-80 leading-none">
                                       {shortLbl}
@@ -1984,6 +2295,24 @@ export function MatchCompanion({ units }: MatchCompanionProps) {
                                   </div>
                                 );
                               })}
+                            </div>
+                          )}
+
+                          {/* Equipped Items Badges on Roster Card */}
+                          {!mu.isKO && (mu.equippedItems?.length ?? 0) > 0 && (
+                            <div className="flex flex-wrap gap-1">
+                              {mu.equippedItems!.map((eq) => (
+                                <span
+                                  key={eq.id}
+                                  className="inline-flex items-center gap-1 px-1.5 py-0.5 rounded-md bg-amber-500/15 border border-amber-400/40 text-amber-200 text-[10px] font-bold"
+                                  title={eq.effect}
+                                >
+                                  <Backpack className="w-2.5 h-2.5" /> {eq.name}
+                                  {formatItemModifiers(eq.modifiers)
+                                    ? ` (${formatItemModifiers(eq.modifiers)})`
+                                    : ''}
+                                </span>
+                              ))}
                             </div>
                           )}
 
@@ -2187,13 +2516,24 @@ export function MatchCompanion({ units }: MatchCompanionProps) {
 
                   <div className="flex flex-wrap items-center gap-2">
                     {!pendingAttack.applied && (
-                      <button
-                        type="button"
-                        onClick={handleProbReroll}
-                        className="px-3 py-1.5 rounded-xl bg-purple-500/20 hover:bg-purple-500/35 border border-purple-400/60 text-purple-200 text-xs font-bold"
-                      >
-                        🔮 Re-tirar (Prob / TTPC)
-                      </button>
+                      <>
+                        <button
+                          type="button"
+                          onClick={() => handleProbReroll(false)}
+                          className="px-3 py-1.5 rounded-xl bg-purple-500/20 hover:bg-purple-500/35 border border-purple-400/60 text-purple-200 text-xs font-bold"
+                        >
+                          🔮 Re-tirar (Prob)
+                        </button>
+                        {activePlayer.ttpcTotal - activePlayer.ttpcUsed > 0 && (
+                          <button
+                            type="button"
+                            onClick={() => handleProbReroll(true)}
+                            className="px-3 py-1.5 rounded-xl bg-indigo-500/20 hover:bg-indigo-500/35 border border-indigo-400/60 text-indigo-200 text-xs font-bold"
+                          >
+                            ✨ Re-tirar TTPC ({activePlayer.ttpcTotal - activePlayer.ttpcUsed})
+                          </button>
+                        )}
+                      </>
                     )}
 
                     {pendingAttack.hit &&
@@ -2280,6 +2620,133 @@ export function MatchCompanion({ units }: MatchCompanionProps) {
                         </select>
                       )}
 
+                    {pendingAttack.hit &&
+                      !pendingAttack.applied &&
+                      !pendingAttack.evaded &&
+                      pendingAttack.actionId !== 'incapacitate' && (
+                        <div className="w-full p-2.5 rounded-xl bg-surface-950/90 border border-amber-500/40 space-y-2">
+                          <div className="flex flex-wrap items-center justify-between gap-2 text-xs">
+                            <span className="font-bold text-amber-200">
+                              ✏️ Modificar daño antes de aplicar (objetos, Empower, mapa):
+                            </span>
+                            <div className="flex items-center gap-1.5 font-mono">
+                              <button
+                                type="button"
+                                onClick={() =>
+                                  setPendingAttack((p) =>
+                                    p
+                                      ? { ...p, manualDamageDelta: p.manualDamageDelta - 1 }
+                                      : null
+                                  )
+                                }
+                                className="w-7 h-7 rounded-lg bg-surface-800 hover:bg-surface-700 text-rose-300 font-black"
+                              >
+                                -1
+                              </button>
+                              <span className="px-2 py-1 rounded-lg bg-surface-900 border border-surface-700 text-white font-black">
+                                {Math.max(0, pendingAttack.rawDamage + pendingAttack.manualDamageDelta)} daño
+                              </span>
+                              <button
+                                type="button"
+                                onClick={() =>
+                                  setPendingAttack((p) =>
+                                    p
+                                      ? { ...p, manualDamageDelta: p.manualDamageDelta + 1 }
+                                      : null
+                                  )
+                                }
+                                className="w-7 h-7 rounded-lg bg-surface-800 hover:bg-surface-700 text-emerald-300 font-black"
+                              >
+                                +1
+                              </button>
+                            </div>
+                          </div>
+
+                          <div className="flex flex-wrap items-center justify-between gap-2">
+                            <div className="flex flex-wrap gap-1">
+                              {(
+                                [
+                                  ['+1 Obj. Ligero', 1],
+                                  ['+2 Obj. Pesado', 2],
+                                  ['+1 Empower/Enh.', 1],
+                                ] as const
+                              ).map(([lbl, delta]) => (
+                                <button
+                                  key={lbl}
+                                  type="button"
+                                  onClick={() =>
+                                    setPendingAttack((p) =>
+                                      p
+                                        ? {
+                                            ...p,
+                                            manualDamageDelta: p.manualDamageDelta + delta,
+                                            manualDamageNotes: [...p.manualDamageNotes, lbl],
+                                          }
+                                        : null
+                                    )
+                                  }
+                                  className="px-2 py-0.5 rounded-lg bg-amber-500/15 hover:bg-amber-500/30 border border-amber-400/40 text-amber-200 text-[10px] font-bold"
+                                >
+                                  {lbl}
+                                </button>
+                              ))}
+                              {pendingAttack.manualDamageDelta !== 0 && (
+                                <button
+                                  type="button"
+                                  onClick={() =>
+                                    setPendingAttack((p) =>
+                                      p
+                                        ? { ...p, manualDamageDelta: 0, manualDamageNotes: [] }
+                                        : null
+                                    )
+                                  }
+                                  className="px-2 py-0.5 rounded-lg bg-surface-800 text-slate-300 text-[10px] font-bold"
+                                >
+                                  Reset
+                                </button>
+                              )}
+                            </div>
+
+                            <div className="flex items-center gap-1">
+                              {(
+                                [
+                                  ['normal', 'Normal'],
+                                  ['penetrating', 'Penetrante'],
+                                  ['unavoidable', 'Inevitable'],
+                                ] as const
+                              ).map(([dtype, label]) => (
+                                <button
+                                  key={dtype}
+                                  type="button"
+                                  onClick={() =>
+                                    setPendingAttack((p) =>
+                                      p
+                                        ? {
+                                            ...p,
+                                            damageType: dtype,
+                                            isPenetrating: dtype === 'penetrating',
+                                          }
+                                        : null
+                                    )
+                                  }
+                                  className={`px-2 py-0.5 rounded-lg text-[10px] font-black border ${
+                                    pendingAttack.damageType === dtype
+                                      ? dtype === 'unavoidable'
+                                        ? 'bg-rose-500 text-white border-rose-300'
+                                        : dtype === 'penetrating'
+                                        ? 'bg-amber-500 text-slate-950 border-amber-300'
+                                        : 'bg-sky-500 text-slate-950 border-sky-300'
+                                      : 'bg-surface-900 border-surface-700 text-slate-400'
+                                  }`}
+                                >
+                                  {label}
+                                </button>
+                              ))}
+                            </div>
+                          </div>
+                        </div>
+                      )}
+
                     {pendingAttack.hit && !pendingAttack.applied && !pendingAttack.evaded && (
                       <button
                         type="button"
@@ -2289,8 +2756,15 @@ export function MatchCompanion({ units }: MatchCompanionProps) {
                         <Flame className="w-4 h-4" />
                         {pendingAttack.actionId === 'incapacitate'
                           ? 'Aplicar Incapacitate (+1 ficha / 1 pen.)'
-                          : `Aplicar Daño (${pendingAttack.rawDamage} bruto${
-                              pendingAttack.isPenetrating ? ' penetrante' : ''
+                          : `Aplicar Daño (${Math.max(
+                              0,
+                              pendingAttack.rawDamage + pendingAttack.manualDamageDelta
+                            )} ${
+                              pendingAttack.damageType === 'unavoidable'
+                                ? 'inevitable'
+                                : pendingAttack.damageType === 'penetrating'
+                                ? 'penetrante'
+                                : 'bruto'
                             })`}
                       </button>
                     )}
@@ -2335,12 +2809,30 @@ export function MatchCompanion({ units }: MatchCompanionProps) {
                 </div>
               )}
 
-              {/* Contextual Actions Panel (driven by CURRENT dial click!) */}
+              {/* Contextual Actions Panel (Available vs Blocked with Rule Justifications!) */}
+              {!isSelectedOwnedByActivePlayer && (
+                <div className="p-3 rounded-2xl bg-surface-900 border border-surface-700/80 text-xs text-slate-300 flex items-center gap-2">
+                  <Lock className="w-4 h-4 text-amber-400 shrink-0" />
+                  <span>
+                    Inspeccionando a <strong>{activeUnitCatalog.name}</strong> ({opponentPlayer.name} — fuera de su turno). Sus habilidades se habilitan cuando le toque a {opponentPlayer.name}, pero podés aplicarle daño/curación del mapa, objetos o Outwit abajo.
+                  </span>
+                </div>
+              )}
+
+              {isSelectedOwnedByActivePlayer && validSelectedUnit.isKO && (
+                <div className="p-3 rounded-2xl bg-rose-950/30 border border-rose-700/60 text-xs text-rose-200 flex items-center gap-2">
+                  <Skull className="w-4 h-4 text-rose-400 shrink-0" />
+                  <span>
+                    <strong>{activeUnitCatalog.name}</strong> está en <strong>KO</strong>: no puede ejecutar acciones (Regla 1.1). Si un efecto del mapa o poder especial la revive, usá el panel de Curación abajo.
+                  </span>
+                </div>
+              )}
+
               {isSelectedOwnedByActivePlayer && !validSelectedUnit.isKO && (
                 <div className="bg-surface-900 border border-sky-500/35 rounded-2xl p-4 space-y-3">
                   <div className="flex flex-wrap items-center justify-between gap-2">
                     <h2 className="text-xs font-black uppercase tracking-wider text-sky-300 flex items-center gap-1.5">
-                      <Zap className="w-4 h-4" /> Opciones Disponibles de {activeUnitCatalog.name} (Clic {validSelectedUnit.currentClick})
+                      <Zap className="w-4 h-4" /> Habilidades de {activeUnitCatalog.name} (Clic {validSelectedUnit.currentClick})
                     </h2>
                     <span className="text-[11px] font-mono text-slate-400">
                       {validSelectedUnit.actionTokens === 0
@@ -2351,69 +2843,126 @@ export function MatchCompanion({ units }: MatchCompanionProps) {
                     </span>
                   </div>
 
-                  <div className="grid grid-cols-1 sm:grid-cols-2 gap-2">
-                    {contextualActions.map((act) => {
-                      const badgeTone =
-                        act.kind === 'FREE'
-                          ? 'bg-emerald-500/20 text-emerald-300 border-emerald-500/40'
-                          : act.kind === 'MOVE'
-                          ? 'bg-sky-500/20 text-sky-300 border-sky-500/40'
-                          : act.kind === 'CLOSE'
-                          ? 'bg-rose-500/20 text-rose-300 border-rose-500/40'
-                          : act.kind === 'RANGE'
-                          ? 'bg-amber-500/20 text-amber-300 border-amber-500/40'
-                          : act.kind === 'SPECIAL'
-                          ? 'bg-white/15 text-sky-200 border-sky-300/60'
-                          : act.kind === 'TRAIT'
-                          ? 'bg-amber-500/15 text-amber-200 border-amber-400/50'
-                          : 'bg-purple-500/20 text-purple-300 border-purple-500/40';
+                  {/* Available Actions Section */}
+                  <div className="space-y-2">
+                    <p className="text-[10px] font-black uppercase tracking-wider text-emerald-400 flex items-center gap-1">
+                      <CheckCircle2 className="w-3.5 h-3.5" /> Disponibles Ahora ({availableActions.length})
+                    </p>
+                    {availableActions.length === 0 ? (
+                      <p className="text-xs text-slate-400 p-2.5 rounded-xl bg-surface-950 border border-surface-800">
+                        Esta figura no tiene acciones ejecutables en este momento. Revisá los motivos de bloqueo debajo.
+                      </p>
+                    ) : (
+                      <div className="grid grid-cols-1 sm:grid-cols-2 gap-2">
+                        {availableActions.map((act) => {
+                          const badgeTone =
+                            act.kind === 'FREE'
+                              ? 'bg-emerald-500/20 text-emerald-300 border-emerald-500/40'
+                              : act.kind === 'MOVE'
+                              ? 'bg-sky-500/20 text-sky-300 border-sky-500/40'
+                              : act.kind === 'CLOSE'
+                              ? 'bg-rose-500/20 text-rose-300 border-rose-500/40'
+                              : act.kind === 'RANGE'
+                              ? 'bg-amber-500/20 text-amber-300 border-amber-500/40'
+                              : act.kind === 'SPECIAL'
+                              ? 'bg-white/15 text-sky-200 border-sky-300/60'
+                              : act.kind === 'TRAIT'
+                              ? 'bg-amber-500/15 text-amber-200 border-amber-400/50'
+                              : 'bg-purple-500/20 text-purple-300 border-purple-500/40';
 
-                      const rollBadge =
-                        act.rollHint === 'coin'
-                          ? '🪙 Moneda'
-                          : act.rollHint === 'd6'
-                          ? '🎲 1d6'
-                          : act.rollHint === '2d6'
-                          ? '🎲 2d6'
-                          : act.rollHint === 'break_away'
-                          ? act.hasAutoBreakAway
-                            ? 'Auto'
-                            : '🎲 1d6'
-                          : null;
+                          const rollBadge =
+                            act.rollHint === 'coin'
+                              ? '🪙 Moneda'
+                              : act.rollHint === 'd6'
+                              ? '🎲 1d6'
+                              : act.rollHint === '2d6'
+                              ? '🎲 2d6'
+                              : act.rollHint === 'break_away'
+                              ? act.hasAutoBreakAway
+                                ? 'Auto'
+                                : '🎲 1d6'
+                              : null;
 
-                      const isSelectedAct = activeAction?.id === act.id;
-                      return (
-                        <button
-                          key={act.id}
-                          type="button"
-                          disabled={!act.canExecute}
-                          onClick={() => handleSelectAction(act)}
-                          className={`p-2.5 rounded-xl border text-left transition flex flex-col gap-1 disabled:opacity-40 ${
-                            isSelectedAct
-                              ? 'bg-sky-500/15 border-sky-400 ring-2 ring-sky-500/30'
-                              : 'bg-surface-950 border-surface-800 hover:border-sky-500/50'
-                          }`}
-                        >
-                          <div className="flex items-center justify-between gap-2">
-                            <span className="font-bold text-xs text-white">{act.label}</span>
-                            <div className="flex items-center gap-1 shrink-0">
-                              {rollBadge && (
-                                <span className="text-[9px] font-black px-1.5 py-0.5 rounded bg-amber-500/20 text-amber-200 border border-amber-400/40">
-                                  {rollBadge}
-                                </span>
+                          const isSelectedAct = activeAction?.id === act.id;
+                          return (
+                            <button
+                              key={act.id}
+                              type="button"
+                              onClick={() => handleSelectAction(act)}
+                              className={`p-2.5 rounded-xl border text-left transition flex flex-col gap-1 ${
+                                isSelectedAct
+                                  ? 'bg-sky-500/15 border-sky-400 ring-2 ring-sky-500/30'
+                                  : 'bg-surface-950 border-surface-800 hover:border-sky-500/50'
+                              }`}
+                            >
+                              <div className="flex items-center justify-between gap-2">
+                                <span className="font-bold text-xs text-white">{act.label}</span>
+                                <div className="flex items-center gap-1 shrink-0">
+                                  {rollBadge && (
+                                    <span className="text-[9px] font-black px-1.5 py-0.5 rounded bg-amber-500/20 text-amber-200 border border-amber-400/40">
+                                      {rollBadge}
+                                    </span>
+                                  )}
+                                  <span className={`text-[9px] font-black px-1.5 py-0.5 rounded border ${badgeTone}`}>
+                                    {act.kind}
+                                  </span>
+                                </div>
+                              </div>
+                              <p className="text-[11px] text-slate-300 leading-snug line-clamp-2">
+                                {act.description}
+                              </p>
+                              {act.ruleJustification && (
+                                <p className="text-[10px] text-emerald-400/90 leading-snug">
+                                  ✓ {act.ruleJustification}
+                                </p>
                               )}
-                              <span className={`text-[9px] font-black px-1.5 py-0.5 rounded border ${badgeTone}`}>
-                                {act.kind}
-                              </span>
-                            </div>
-                          </div>
-                          <p className="text-[11px] text-slate-400 leading-snug line-clamp-2">
-                            {act.disabledReason ?? act.description}
-                          </p>
-                        </button>
-                      );
-                    })}
+                            </button>
+                          );
+                        })}
+                      </div>
+                    )}
                   </div>
+
+                  {/* Blocked / Unavailable Actions with Rule Justifications */}
+                  {blockedActions.length > 0 && (
+                    <div className="pt-2 border-t border-surface-800 space-y-2">
+                      <button
+                        type="button"
+                        onClick={() => setShowBlockedActions((v) => !v)}
+                        className="w-full flex items-center justify-between text-[10px] font-black uppercase tracking-wider text-rose-300 hover:text-rose-200"
+                      >
+                        <span className="flex items-center gap-1">
+                          <AlertTriangle className="w-3.5 h-3.5" /> No Disponibles / Bloqueadas por Reglas ({blockedActions.length})
+                        </span>
+                        <span className="text-slate-400 font-bold normal-case">
+                          {showBlockedActions ? 'Ocultar' : 'Ver motivos'}
+                        </span>
+                      </button>
+
+                      {showBlockedActions && (
+                        <div className="grid grid-cols-1 sm:grid-cols-2 gap-1.5">
+                          {blockedActions.map((act) => (
+                            <div
+                              key={act.id}
+                              className="p-2 rounded-xl bg-rose-950/20 border border-rose-900/50 flex flex-col gap-0.5"
+                            >
+                              <div className="flex items-center justify-between gap-2">
+                                <span className="font-bold text-[11px] text-rose-200 line-through decoration-rose-400/60">
+                                  {act.label}
+                                </span>
+                                <span className="text-[9px] font-black px-1.5 py-0.5 rounded bg-rose-950/80 border border-rose-700/60 text-rose-300">
+                                  {act.kind}
+                                </span>
+                              </div>
+                              <p className="text-[10px] text-rose-200/90 leading-snug">
+                                🚫 {act.disabledReason ?? act.ruleJustification ?? 'No disponible en este estado.'}
+                              </p>
+                            </div>
+                          ))}
+                        </div>
+                      )}
+                    </div>
+                  )}
 
                   {/* Target & Options Sub-panel when an action requires a target */}
                   {activeAction && (
@@ -2602,7 +3151,7 @@ export function MatchCompanion({ units }: MatchCompanionProps) {
                 unit={activeUnitCatalog}
                 initialClick={validSelectedUnit.startingClick}
                 controlledClick={validSelectedUnit.currentClick}
-                modifiers={validSelectedUnit.modifiers}
+                modifiers={combineUnitModifiers(validSelectedUnit)}
                 outwittedSlots={validSelectedUnit.outwittedSlots}
                 inHindering={validSelectedUnit.inHindering}
                 onStopTriggered={(stopClick) =>
@@ -2612,6 +3161,355 @@ export function MatchCompanion({ units }: MatchCompanionProps) {
                   setUnitClick(validSelectedUnit, nextClick, activeUnitCatalog.dial.length)
                 }
               />
+
+              {/* Map Events, External Damage/Healing & 2026 Equipment Panel */}
+              <div className="bg-surface-900 border border-indigo-500/40 rounded-2xl p-4 space-y-3">
+                <div className="flex flex-wrap items-center justify-between gap-2">
+                  <h3 className="text-xs font-black uppercase tracking-wider text-indigo-300 flex items-center gap-1.5">
+                    <MapPin className="w-4 h-4" /> Mapa, Daño Externo, Curación y Objetos · {activeUnitCatalog.name}
+                  </h3>
+                  <button
+                    type="button"
+                    onClick={() => setShowMapPanel((v) => !v)}
+                    className="text-[11px] font-bold text-slate-400 hover:text-white"
+                  >
+                    {showMapPanel ? 'Ocultar' : 'Mostrar'}
+                  </button>
+                </div>
+
+                {showMapPanel && (
+                  <div className="space-y-3">
+                    <div className="grid grid-cols-3 gap-1 bg-surface-950 p-1 rounded-xl border border-surface-800">
+                      <button
+                        type="button"
+                        onClick={() => setMapPanelTab('damage')}
+                        className={`py-1.5 px-2 rounded-lg text-[11px] font-black transition ${
+                          mapPanelTab === 'damage'
+                            ? 'bg-rose-500 text-white'
+                            : 'text-slate-400 hover:text-white'
+                        }`}
+                      >
+                        💥 Daño Mapa / KB
+                      </button>
+                      <button
+                        type="button"
+                        onClick={() => setMapPanelTab('heal')}
+                        className={`py-1.5 px-2 rounded-lg text-[11px] font-black transition ${
+                          mapPanelTab === 'heal'
+                            ? 'bg-emerald-500 text-slate-950'
+                            : 'text-slate-400 hover:text-white'
+                        }`}
+                      >
+                        💚 Curación Mapa
+                      </button>
+                      <button
+                        type="button"
+                        onClick={() => setMapPanelTab('equip')}
+                        className={`py-1.5 px-2 rounded-lg text-[11px] font-black transition ${
+                          mapPanelTab === 'equip'
+                            ? 'bg-amber-500 text-slate-950'
+                            : 'text-slate-400 hover:text-white'
+                        }`}
+                      >
+                        🎒 Objetos ({validSelectedUnit.equippedItems?.length ?? 0})
+                      </button>
+                    </div>
+
+                    {/* Tab 1: External / Map Damage */}
+                    {mapPanelTab === 'damage' && (
+                      <div className="space-y-3">
+                        <p className="text-[11px] text-slate-400">
+                          Registrá daño que ocurre en el mapa físico (choque/caída por Knockback, terreno destruido, trampas o poderes especiales). Respeta reductores y STOP clicks automáticamente.
+                        </p>
+                        <div className="flex flex-wrap gap-1.5">
+                          <button
+                            type="button"
+                            disabled={validSelectedUnit.isKO}
+                            onClick={() =>
+                              handleApplyExternalDamage(
+                                validSelectedUnit,
+                                1,
+                                'normal',
+                                'Choque / caída Knockback'
+                              )
+                            }
+                            className="px-2.5 py-1.5 rounded-xl bg-indigo-500/20 hover:bg-indigo-500/35 disabled:opacity-40 border border-indigo-400/50 text-indigo-200 text-xs font-bold"
+                          >
+                            💨 Knockback choque/caída (+1 normal)
+                          </button>
+                          <button
+                            type="button"
+                            disabled={validSelectedUnit.isKO}
+                            onClick={() =>
+                              handleApplyExternalDamage(
+                                validSelectedUnit,
+                                1,
+                                'normal',
+                                'Terreno destruido / escombros'
+                              )
+                            }
+                            className="px-2.5 py-1.5 rounded-xl bg-amber-500/20 hover:bg-amber-500/35 disabled:opacity-40 border border-amber-400/50 text-amber-200 text-xs font-bold"
+                          >
+                            🧱 Terreno destruido (+1 normal)
+                          </button>
+                          <button
+                            type="button"
+                            disabled={validSelectedUnit.isKO}
+                            onClick={() =>
+                              handleApplyExternalDamage(
+                                validSelectedUnit,
+                                2,
+                                'normal',
+                                'Terreno destruido / objeto pesado'
+                              )
+                            }
+                            className="px-2.5 py-1.5 rounded-xl bg-amber-600/20 hover:bg-amber-600/35 disabled:opacity-40 border border-amber-500/50 text-amber-100 text-xs font-bold"
+                          >
+                            🧱 Escombro pesado (+2 normal)
+                          </button>
+                          <button
+                            type="button"
+                            disabled={validSelectedUnit.isKO}
+                            onClick={() =>
+                              handleApplyExternalDamage(
+                                validSelectedUnit,
+                                1,
+                                'unavoidable',
+                                'Efecto inevitable del mapa'
+                              )
+                            }
+                            className="px-2.5 py-1.5 rounded-xl bg-rose-500/20 hover:bg-rose-500/35 disabled:opacity-40 border border-rose-400/50 text-rose-200 text-xs font-bold"
+                          >
+                            🔥 +1 Daño Inevitable
+                          </button>
+                        </div>
+
+                        <div className="p-2.5 rounded-xl bg-surface-950 border border-surface-800 flex flex-wrap items-center gap-2 text-xs">
+                          <span className="font-bold text-slate-300">Daño personalizado:</span>
+                          <select
+                            value={extDamageAmount}
+                            onChange={(e) => setExtDamageAmount(Number(e.target.value))}
+                            className="bg-surface-900 border border-surface-700 rounded-lg px-2 py-1 font-mono font-bold text-white"
+                          >
+                            {[1, 2, 3, 4, 5, 6].map((n) => (
+                              <option key={n} value={n}>
+                                {n} daño
+                              </option>
+                            ))}
+                          </select>
+                          <select
+                            value={extDamageType}
+                            onChange={(e) =>
+                              setExtDamageType(
+                                e.target.value as 'normal' | 'penetrating' | 'unavoidable'
+                              )
+                            }
+                            className="bg-surface-900 border border-surface-700 rounded-lg px-2 py-1 font-bold text-white"
+                          >
+                            <option value="normal">Normal (aplica reductores)</option>
+                            <option value="penetrating">Penetrante (ignora reductores)</option>
+                            <option value="unavoidable">Inevitable (ignora todo)</option>
+                          </select>
+                          <input
+                            type="text"
+                            value={extDamageReason}
+                            onChange={(e) => setExtDamageReason(e.target.value)}
+                            placeholder="Motivo (ej. Trampa, Poison, Terreno)"
+                            className="flex-1 min-w-[140px] bg-surface-900 border border-surface-700 rounded-lg px-2.5 py-1 text-white"
+                          />
+                          <button
+                            type="button"
+                            disabled={validSelectedUnit.isKO}
+                            onClick={() =>
+                              handleApplyExternalDamage(
+                                validSelectedUnit,
+                                extDamageAmount,
+                                extDamageType,
+                                extDamageReason.trim() || 'Evento del mapa'
+                              )
+                            }
+                            className="px-3 py-1 rounded-lg bg-rose-500 hover:bg-rose-400 disabled:opacity-40 text-white font-black"
+                          >
+                            Aplicar
+                          </button>
+                        </div>
+                      </div>
+                    )}
+
+                    {/* Tab 2: External / Map Healing */}
+                    {mapPanelTab === 'heal' && (
+                      <div className="space-y-3">
+                        <p className="text-[11px] text-slate-400">
+                          Curá clics por casillas especiales, cartas de escenario, aliados o efectos que reviven figuras. Se anunciarán automáticamente los poderes que se reactiven en el nuevo clic.
+                        </p>
+                        <div className="flex flex-wrap gap-2">
+                          {[1, 2, 3].map((h) => (
+                            <button
+                              key={h}
+                              type="button"
+                              disabled={!validSelectedUnit.isKO && validSelectedUnit.currentClick <= 1}
+                              onClick={() =>
+                                handleExternalHeal(
+                                  validSelectedUnit,
+                                  h,
+                                  `Efecto del mapa (+${h})`
+                                )
+                              }
+                              className="px-3 py-1.5 rounded-xl bg-emerald-500/20 hover:bg-emerald-500/35 disabled:opacity-40 border border-emerald-400/50 text-emerald-200 text-xs font-black flex items-center gap-1"
+                            >
+                              <Heart className="w-3.5 h-3.5" /> Curar +{h} clic{h > 1 ? 's' : ''}
+                            </button>
+                          ))}
+                          <button
+                            type="button"
+                            onClick={() =>
+                              setUnitClick(
+                                validSelectedUnit,
+                                validSelectedUnit.startingClick,
+                                activeUnitCatalog.dial.length
+                              )
+                            }
+                            className="px-3 py-1.5 rounded-xl bg-surface-800 hover:bg-surface-700 border border-surface-700 text-slate-200 text-xs font-bold"
+                          >
+                            Restaurar a Inicio (C{validSelectedUnit.startingClick})
+                          </button>
+                        </div>
+                      </div>
+                    )}
+
+                    {/* Tab 3: Equipment & Map Objects (2026 Rules) */}
+                    {mapPanelTab === 'equip' && (
+                      <div className="space-y-3">
+                        <p className="text-[11px] text-slate-400">
+                          <strong className="text-amber-300">Regla 2026:</strong> cualquier figura elegible puede equipar objetos del mapa. Sus bonificadores se suman automáticamente al dial y combate. Al desequipar o caer KO, el objeto queda en el mapa.
+                        </p>
+
+                        {/* Currently Equipped */}
+                        {(validSelectedUnit.equippedItems?.length ?? 0) > 0 ? (
+                          <div className="space-y-1.5">
+                            {validSelectedUnit.equippedItems!.map((eq) => (
+                              <div
+                                key={eq.id}
+                                className="p-2.5 rounded-xl bg-amber-500/10 border border-amber-400/40 flex items-center justify-between gap-2 text-xs"
+                              >
+                                <div className="min-w-0">
+                                  <p className="font-black text-amber-200 flex items-center gap-1.5">
+                                    <Package className="w-3.5 h-3.5 shrink-0" />
+                                    <span>{eq.name}</span>
+                                    {formatItemModifiers(eq.modifiers) && (
+                                      <span className="font-mono text-[10px] px-1.5 py-0.5 rounded bg-surface-950 text-emerald-300">
+                                        {formatItemModifiers(eq.modifiers)}
+                                      </span>
+                                    )}
+                                  </p>
+                                  {eq.effect && (
+                                    <p className="text-[11px] text-slate-300">{eq.effect}</p>
+                                  )}
+                                </div>
+                                <button
+                                  type="button"
+                                  onClick={() => handleUnequipItem(validSelectedUnit, eq.id)}
+                                  className="px-2.5 py-1 rounded-lg bg-surface-950 hover:bg-rose-950 border border-surface-700 text-rose-300 text-[11px] font-bold shrink-0"
+                                >
+                                  Soltar
+                                </button>
+                              </div>
+                            ))}
+                          </div>
+                        ) : (
+                          <p className="text-xs text-slate-500 italic">
+                            {activeUnitCatalog.name} no tiene objetos equipados actualmente.
+                          </p>
+                        )}
+
+                        {/* Quick Presets */}
+                        <div className="flex flex-wrap gap-1.5">
+                          {EQUIPMENT_PRESETS.map((preset) => (
+                            <button
+                              key={preset.name}
+                              type="button"
+                              disabled={validSelectedUnit.isKO}
+                              onClick={() => handleEquipItem(validSelectedUnit, preset)}
+                              className="px-2.5 py-1.5 rounded-xl bg-surface-950 hover:bg-amber-500/20 disabled:opacity-40 border border-surface-700 hover:border-amber-400/60 text-slate-200 text-[11px] font-bold"
+                            >
+                              + {preset.name}
+                              {formatItemModifiers(preset.modifiers)
+                                ? ` (${formatItemModifiers(preset.modifiers)})`
+                                : ''}
+                            </button>
+                          ))}
+                        </div>
+
+                        {/* Custom Equipment Form */}
+                        <div className="p-2.5 rounded-xl bg-surface-950 border border-surface-800 space-y-2 text-xs">
+                          <p className="font-bold text-slate-300">Equipar objeto personalizado:</p>
+                          <div className="flex flex-wrap gap-2">
+                            <input
+                              type="text"
+                              value={customEquipName}
+                              onChange={(e) => setCustomEquipName(e.target.value)}
+                              placeholder="Nombre (ej. Mjolnir, Escudo Vibranium)"
+                              className="flex-1 min-w-[160px] bg-surface-900 border border-surface-700 rounded-lg px-2.5 py-1 text-white"
+                            />
+                            <select
+                              value={customEquipSlot}
+                              onChange={(e) =>
+                                setCustomEquipSlot(e.target.value as PowerSlot | 'none')
+                              }
+                              className="bg-surface-900 border border-surface-700 rounded-lg px-2 py-1 text-white font-bold"
+                            >
+                              <option value="none">Sin mod. stat</option>
+                              <option value="speed">Velocidad</option>
+                              <option value="attack">Ataque</option>
+                              <option value="defense">Defensa</option>
+                              <option value="damage">Daño</option>
+                            </select>
+                            {customEquipSlot !== 'none' && (
+                              <select
+                                value={customEquipDelta}
+                                onChange={(e) => setCustomEquipDelta(Number(e.target.value))}
+                                className="bg-surface-900 border border-surface-700 rounded-lg px-2 py-1 text-white font-mono font-bold"
+                              >
+                                <option value={1}>+1</option>
+                                <option value={2}>+2</option>
+                                <option value={-1}>-1</option>
+                              </select>
+                            )}
+                          </div>
+                          <div className="flex flex-wrap gap-2">
+                            <input
+                              type="text"
+                              value={customEquipEffect}
+                              onChange={(e) => setCustomEquipEffect(e.target.value)}
+                              placeholder="Nota de efecto (opcional, ej. Otorga Charge y Invulnerability)"
+                              className="flex-1 min-w-[160px] bg-surface-900 border border-surface-700 rounded-lg px-2.5 py-1 text-white"
+                            />
+                            <button
+                              type="button"
+                              disabled={validSelectedUnit.isKO || !customEquipName.trim()}
+                              onClick={() => {
+                                handleEquipItem(validSelectedUnit, {
+                                  name: customEquipName.trim(),
+                                  effect: customEquipEffect.trim() || 'Objeto equipado del mapa',
+                                  modifiers:
+                                    customEquipSlot === 'none'
+                                      ? {}
+                                      : { [customEquipSlot]: customEquipDelta },
+                                });
+                                setCustomEquipName('');
+                                setCustomEquipEffect('');
+                              }}
+                              className="px-3 py-1 rounded-lg bg-amber-500 hover:bg-amber-400 disabled:opacity-40 text-slate-950 font-black"
+                            >
+                              Equipar
+                            </button>
+                          </div>
+                        </div>
+                      </div>
+                    )}
+                  </div>
+                )}
+              </div>
 
               {/* Perplex / Outwit / Hindering Manual Controls */}
               {showModifiers && (
@@ -2851,7 +3749,7 @@ export function MatchCompanion({ units }: MatchCompanionProps) {
                         onClick={() => handleAddFigureMidMatch(addUnitModalFor, u, idx)}
                         className="px-2.5 py-1 rounded-lg bg-emerald-500/20 hover:bg-emerald-500 text-emerald-200 hover:text-slate-950 border border-emerald-500/40 text-xs font-mono font-bold"
                       >
-                        +{pts}
+                        +{pts} (C{u.starting_lines[idx] ?? 1})
                       </button>
                     ))}
                   </div>
@@ -2886,6 +3784,103 @@ export function MatchCompanion({ units }: MatchCompanionProps) {
             </div>
             <div className="p-4 overflow-y-auto">
               <AiJudgeChat compact />
+            </div>
+          </div>
+        </div>
+      )}
+
+      {/* End-of-Match Victory / Final Summary Modal */}
+      {endMatchModalOpen && (
+        <div
+          className="fixed inset-0 z-50 bg-black/80 backdrop-blur-sm flex items-center justify-center p-4"
+          onClick={() => setEndMatchModalOpen(false)}
+        >
+          <div
+            className="bg-surface-900 border border-emerald-400/60 rounded-2xl max-w-xl w-full max-h-[88vh] flex flex-col overflow-hidden shadow-2xl"
+            onClick={(e) => e.stopPropagation()}
+          >
+            <div className="p-5 border-b border-surface-800 bg-gradient-to-r from-emerald-950/60 via-surface-900 to-sky-950/60 flex items-center justify-between gap-3">
+              <div className="flex items-center gap-3">
+                <Trophy className="w-8 h-8 text-amber-400 shrink-0" />
+                <div>
+                  <p className="text-[11px] font-black uppercase tracking-wider text-emerald-300">
+                    Fin de Partida · Turno #{matchSession.turnNumber}
+                  </p>
+                  <h3 className="text-xl font-black text-white">
+                    {matchWinnerInfo.isTie
+                      ? '¡Empate!'
+                      : `¡Victoria para ${matchWinnerInfo.winnerName}!`}
+                  </h3>
+                  <p className="text-xs text-slate-300">{matchWinnerInfo.reason}</p>
+                </div>
+              </div>
+              <button
+                type="button"
+                onClick={() => setEndMatchModalOpen(false)}
+                className="p-1.5 rounded-lg bg-surface-800 text-slate-300"
+              >
+                <X className="w-5 h-5" />
+              </button>
+            </div>
+
+            <div className="p-5 overflow-y-auto space-y-4">
+              <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
+                {[
+                  { pl: p1, vp: p1VP, accent: 'border-sky-500/40 text-sky-300' },
+                  { pl: p2, vp: p2VP, accent: 'border-rose-500/40 text-rose-300' },
+                ].map(({ pl, vp, accent }) => {
+                  const alive = pl.units.filter((u) => !u.isKO).length;
+                  return (
+                    <div
+                      key={pl.id}
+                      className={`p-3.5 rounded-xl bg-surface-950 border ${accent} space-y-2`}
+                    >
+                      <div className="flex items-center justify-between">
+                        <span className="font-black text-sm text-white">{pl.name}</span>
+                        <span className="font-mono font-black text-base">{vp} PV</span>
+                      </div>
+                      <p className="text-[11px] text-slate-400">
+                        Sobrevivientes: <strong className="text-white">{alive}/{pl.units.length}</strong> · Límite {pl.pointLimit} pts
+                      </p>
+                      <div className="space-y-1 pt-1 border-t border-surface-800">
+                        {pl.units.map((u) => (
+                          <div
+                            key={u.instanceId}
+                            className="flex items-center justify-between text-[11px]"
+                          >
+                            <span className={u.isKO ? 'text-rose-400 line-through' : 'text-slate-200'}>
+                              {u.name}
+                            </span>
+                            <span className="font-mono text-slate-400">
+                              {u.isKO ? 'KO' : `C${u.currentClick}`}
+                            </span>
+                          </div>
+                        ))}
+                      </div>
+                    </div>
+                  );
+                })}
+              </div>
+
+              <div className="flex flex-wrap items-center justify-end gap-2 pt-2 border-t border-surface-800">
+                <button
+                  type="button"
+                  onClick={() => setEndMatchModalOpen(false)}
+                  className="px-4 py-2 rounded-xl bg-surface-800 hover:bg-surface-700 text-slate-200 text-xs font-bold"
+                >
+                  Seguir revisando mesa
+                </button>
+                <button
+                  type="button"
+                  onClick={() => {
+                    setEndMatchModalOpen(false);
+                    clearMatchSession();
+                  }}
+                  className="px-4 py-2 rounded-xl bg-emerald-500 hover:bg-emerald-400 text-slate-950 text-xs font-black"
+                >
+                  Nueva Partida (Menú de Carga)
+                </button>
+              </div>
             </div>
           </div>
         </div>

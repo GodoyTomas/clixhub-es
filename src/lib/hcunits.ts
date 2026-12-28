@@ -94,10 +94,13 @@ export async function fetchHcUnitDetail(unitId: string): Promise<Unit | null> {
   }
 
   try {
-    const res = await fetchWithTimeout(`${HCUNITS_BASE}/units/${encodeURIComponent(key)}/`, 15000);
+    // Fetch unit detail and expansions metadata in parallel (cuts cold latency in ~half)
+    const [res, expansions] = await Promise.all([
+      fetchWithTimeout(`${HCUNITS_BASE}/units/${encodeURIComponent(key)}/`, 15000),
+      fetchHcUnitsExpansions(),
+    ]);
     if (!res.ok) return null;
     const detail: HcUnitsDetail = await res.json();
-    const expansions = await fetchHcUnitsExpansions();
     const setName =
       expansions?.find((e) => e.id.toLowerCase() === detail.set_id?.toLowerCase())?.name ??
       detail.set_id?.toUpperCase() ??
@@ -157,7 +160,7 @@ export async function fetchAllHcUnitsIndex(forceRefresh = false): Promise<Unit[]
       if (!expansions || expansions.length === 0) return [];
 
       const allUnits: Unit[] = [];
-      const BATCH_SIZE = 16;
+      const BATCH_SIZE = 32;
 
       for (let i = 0; i < expansions.length; i += BATCH_SIZE) {
         const batch = expansions.slice(i, i + BATCH_SIZE);

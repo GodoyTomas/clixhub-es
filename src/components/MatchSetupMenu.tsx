@@ -50,7 +50,9 @@ export function MatchSetupMenu({ seedUnits }: MatchSetupMenuProps) {
   const { teams, customUnits, startTwoPlayerMatch, showToast } = useApp();
 
   const [pointLimit, setPointLimit] = useState<number>(300);
+  const [customPointsMode, setCustomPointsMode] = useState<boolean>(false);
   const [timerMinutes, setTimerMinutes] = useState<number>(50);
+  const [knownUnits, setKnownUnits] = useState<Record<string, Unit>>({});
 
   const [p1Name, setP1Name] = useState('Jugador 1');
   const [p1TeamName, setP1TeamName] = useState(teams[0]?.name ?? 'Equipo Jugador 1');
@@ -147,13 +149,50 @@ export function MatchSetupMenu({ seedUnits }: MatchSetupMenuProps) {
     showToast(`Equipo "${found.name}" cargado en ${player === 'p1' ? p1Name : p2Name}`);
   };
 
+  const unitLookup = useMemo(() => {
+    const map = new Map<string, Unit>();
+    for (const u of seedUnits) map.set(u.id, u);
+    for (const u of featured) map.set(u.id, u);
+    if (remoteUnits) {
+      for (const u of remoteUnits) map.set(u.id, u);
+    }
+    for (const u of customUnits) map.set(u.id, u);
+    for (const u of Object.values(knownUnits)) map.set(u.id, u);
+    return map;
+  }, [seedUnits, featured, remoteUnits, customUnits, knownUnits]);
+
   const handleAddUnit = (unit: Unit, pointIdx: number) => {
+    setKnownUnits((prev) => (prev[unit.id] ? prev : { ...prev, [unit.id]: unit }));
     const member = unitToMember(unit, pointIdx);
     if (targetSlot === 'p1') {
       setP1Members((prev) => [...prev, member]);
     } else {
       setP2Members((prev) => [...prev, member]);
     }
+    showToast(
+      `Agregado ${unit.name} (${member.selectedPoints} pts · C${member.startingClick}) a ${
+        targetSlot === 'p1' ? p1Name : p2Name
+      }`
+    );
+  };
+
+  const handleChangeMemberLine = (
+    player: 'p1' | 'p2',
+    instanceId: string,
+    unit: Unit,
+    pointIdx: number
+  ) => {
+    const safeIdx = Math.min(Math.max(0, pointIdx), Math.max(0, unit.point_values.length - 1));
+    const nextPoints = unit.point_values[safeIdx] ?? unit.point_values[0] ?? 50;
+    const nextClick = unit.starting_lines[safeIdx] ?? 1;
+    const updater = (prev: TeamMember[]) =>
+      prev.map((m) =>
+        m.instanceId === instanceId
+          ? { ...m, selectedPoints: nextPoints, startingClick: nextClick }
+          : m
+      );
+    if (player === 'p1') setP1Members(updater);
+    else setP2Members(updater);
   };
 
   const handleRollInitiative = () => {
@@ -224,17 +263,46 @@ export function MatchSetupMenu({ seedUnits }: MatchSetupMenuProps) {
             <label className="flex items-center gap-1.5 bg-surface-950 border border-surface-700 rounded-xl px-3 py-2">
               <span className="text-slate-400 font-bold">Puntos:</span>
               <select
-                value={pointLimit}
-                onChange={(e) => setPointLimit(Number(e.target.value))}
+                value={customPointsMode ? 'custom' : String(pointLimit)}
+                onChange={(e) => {
+                  if (e.target.value === 'custom') {
+                    setCustomPointsMode(true);
+                  } else {
+                    setCustomPointsMode(false);
+                    setPointLimit(Number(e.target.value));
+                  }
+                }}
                 className="bg-transparent text-white font-mono font-bold focus:outline-none"
               >
                 {POINT_LIMIT_OPTIONS.map((pts) => (
-                  <option key={pts} value={pts} className="bg-surface-900">
-                    {pts} pts ({Math.floor(pts / 100)} acc)
+                  <option key={pts} value={String(pts)} className="bg-surface-900">
+                    {pts} pts ({Math.max(1, Math.floor(pts / 100))} acc)
                   </option>
                 ))}
+                <option value="custom" className="bg-surface-900">
+                  Personalizado...
+                </option>
               </select>
             </label>
+            {customPointsMode && (
+              <label className="flex items-center gap-1.5 bg-surface-950 border border-sky-500/60 rounded-xl px-2.5 py-1.5">
+                <input
+                  type="number"
+                  min={50}
+                  max={5000}
+                  step={50}
+                  value={pointLimit}
+                  onChange={(e) => {
+                    const n = parseInt(e.target.value, 10);
+                    if (!Number.isNaN(n)) setPointLimit(Math.max(50, Math.min(5000, n)));
+                  }}
+                  className="w-20 bg-transparent text-white font-mono font-black focus:outline-none"
+                />
+                <span className="text-[11px] font-mono text-sky-300">
+                  pts ({Math.max(1, Math.floor(pointLimit / 100))} acc)
+                </span>
+              </label>
+            )}
             <label className="flex items-center gap-1.5 bg-surface-950 border border-surface-700 rounded-xl px-3 py-2">
               <span className="text-slate-400 font-bold">Ronda:</span>
               <select
@@ -303,13 +371,24 @@ export function MatchSetupMenu({ seedUnits }: MatchSetupMenuProps) {
                   className="bg-surface-950 border border-surface-700 rounded-lg px-2.5 py-1 text-sm font-black text-white w-full max-w-[170px]"
                 />
               </div>
-              <span
-                className={`font-mono text-xs font-black ${
-                  pl.points > pointLimit ? 'text-rose-400' : 'text-slate-300'
-                }`}
-              >
-                {pl.points}/{pointLimit} pts ({pl.members.length})
-              </span>
+              <div className="text-right">
+                <span
+                  className={`font-mono text-xs font-black block ${
+                    pl.points > pointLimit ? 'text-rose-400' : 'text-slate-200'
+                  }`}
+                >
+                  {pl.points}/{pointLimit} pts ({pl.members.length})
+                </span>
+                <span
+                  className={`text-[10px] font-bold ${
+                    pl.points > pointLimit ? 'text-rose-400' : 'text-emerald-400'
+                  }`}
+                >
+                  {pl.points > pointLimit
+                    ? `⚠️ Excede por +${pl.points - pointLimit} pts`
+                    : `Quedan ${pointLimit - pl.points} pts`}
+                </span>
+              </div>
             </div>
 
             {/* Load from Saved Team */}
@@ -361,32 +440,72 @@ export function MatchSetupMenu({ seedUnits }: MatchSetupMenuProps) {
               </div>
             ) : (
               <div className="space-y-1.5 max-h-56 overflow-y-auto pr-1">
-                {pl.members.map((m) => (
-                  <div
-                    key={m.instanceId}
-                    className="flex items-center justify-between gap-2 px-2.5 py-1.5 rounded-xl bg-surface-950 border border-surface-800 text-xs"
-                  >
-                    <div className="min-w-0">
-                      <p className="font-bold text-white truncate">{m.name}</p>
-                      <p className="text-[10px] text-slate-400 font-mono">
-                        {m.unitCode} · C{m.startingClick}
-                      </p>
+                {pl.members.map((m) => {
+                  const catalogUnit = unitLookup.get(m.unitId);
+                  const hasMultiLines = catalogUnit && catalogUnit.point_values.length > 1;
+                  const currentLineIdx = catalogUnit
+                    ? Math.max(
+                        0,
+                        catalogUnit.point_values.findIndex(
+                          (pts, idx) =>
+                            pts === m.selectedPoints &&
+                            (catalogUnit.starting_lines[idx] ?? 1) === m.startingClick
+                        )
+                      )
+                    : 0;
+                  return (
+                    <div
+                      key={m.instanceId}
+                      className="flex items-center justify-between gap-2 px-2.5 py-1.5 rounded-xl bg-surface-950 border border-surface-800 text-xs"
+                    >
+                      <div className="min-w-0">
+                        <p className="font-bold text-white truncate">{m.name}</p>
+                        <p className="text-[10px] text-slate-400 font-mono">
+                          {m.unitCode} · Línea inicial C{m.startingClick}
+                        </p>
+                      </div>
+                      <div className="flex items-center gap-2 shrink-0">
+                        {hasMultiLines && catalogUnit ? (
+                          <select
+                            value={currentLineIdx}
+                            onClick={(e) => e.stopPropagation()}
+                            onChange={(e) =>
+                              handleChangeMemberLine(
+                                pl.id,
+                                m.instanceId,
+                                catalogUnit,
+                                Number(e.target.value)
+                              )
+                            }
+                            className="bg-surface-900 border border-sky-500/40 rounded-lg px-2 py-0.5 text-[11px] font-mono font-bold text-sky-300 focus:outline-none"
+                            title="Cambiar línea de puntos de esta figura"
+                          >
+                            {catalogUnit.point_values.map((pts, idx) => (
+                              <option key={`${m.instanceId}-${pts}-${idx}`} value={idx}>
+                                {pts} pts (C{catalogUnit.starting_lines[idx] ?? 1})
+                              </option>
+                            ))}
+                          </select>
+                        ) : (
+                          <span className="font-mono font-bold text-sky-300">
+                            {m.selectedPoints} pts (C{m.startingClick})
+                          </span>
+                        )}
+                        <button
+                          type="button"
+                          onClick={(e) => {
+                            e.stopPropagation();
+                            pl.setMembers((prev) => prev.filter((x) => x.instanceId !== m.instanceId));
+                          }}
+                          className="text-slate-500 hover:text-rose-400"
+                          title="Quitar figura"
+                        >
+                          <Trash2 className="w-3.5 h-3.5" />
+                        </button>
+                      </div>
                     </div>
-                    <div className="flex items-center gap-2 shrink-0">
-                      <span className="font-mono font-bold text-sky-300">{m.selectedPoints} pts</span>
-                      <button
-                        type="button"
-                        onClick={(e) => {
-                          e.stopPropagation();
-                          pl.setMembers((prev) => prev.filter((x) => x.instanceId !== m.instanceId));
-                        }}
-                        className="text-slate-500 hover:text-rose-400"
-                      >
-                        <Trash2 className="w-3.5 h-3.5" />
-                      </button>
-                    </div>
-                  </div>
-                ))}
+                  );
+                })}
               </div>
             )}
           </section>
@@ -536,20 +655,24 @@ export function MatchSetupMenu({ seedUnits }: MatchSetupMenuProps) {
                 </p>
               </div>
               <div className="flex flex-wrap gap-1 shrink-0 justify-end">
-                {u.point_values.map((pts, idx) => (
-                  <button
-                    key={`${u.id}-${pts}-${idx}`}
-                    type="button"
-                    onClick={() => handleAddUnit(u, idx)}
-                    className={`px-2 py-1 rounded-lg border text-[11px] font-mono font-bold transition ${
-                      targetSlot === 'p1'
-                        ? 'bg-sky-500/20 hover:bg-sky-500 text-sky-200 hover:text-slate-950 border-sky-500/40'
-                        : 'bg-rose-500/20 hover:bg-rose-500 text-rose-200 hover:text-white border-rose-500/40'
-                    }`}
-                  >
-                    +{pts}
-                  </button>
-                ))}
+                {u.point_values.map((pts, idx) => {
+                  const startClick = u.starting_lines[idx] ?? 1;
+                  return (
+                    <button
+                      key={`${u.id}-${pts}-${idx}`}
+                      type="button"
+                      onClick={() => handleAddUnit(u, idx)}
+                      title={`Agregar a ${pts} puntos comenzando en Clic ${startClick}`}
+                      className={`px-2 py-1 rounded-lg border text-[11px] font-mono font-bold transition ${
+                        targetSlot === 'p1'
+                          ? 'bg-sky-500/20 hover:bg-sky-500 text-sky-200 hover:text-slate-950 border-sky-500/40'
+                          : 'bg-rose-500/20 hover:bg-rose-500 text-rose-200 hover:text-white border-rose-500/40'
+                      }`}
+                    >
+                      +{pts} (C{startClick})
+                    </button>
+                  );
+                })}
               </div>
             </div>
           ))}

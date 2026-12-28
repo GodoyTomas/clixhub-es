@@ -8,9 +8,11 @@ import {
   calculateDamageAfterReducers,
   calculateDefenderEffectiveDefense,
   calculateThemeTeam,
+  describeClickPowersSummary,
   detectTextRollHint,
   flipCoin,
   getAvailableUnitActions,
+  getEffectiveCombatStats,
   POINT_LIMIT_OPTIONS,
   rollMultiDice,
 } from '../src/lib/match-rules';
@@ -283,4 +285,79 @@ test('PAC 2026 y Reglamento 2026-2027 reflejan Rango mínimo 4, Pulse Wave 4, Qu
   assert.ok(RULE_SECTIONS.some((s) => s.id === 'core-2026-clarifications'));
   assert.ok(RULE_SECTIONS.some((s) => s.id === 'keyphrase-equipment-bystanders-2026'));
   assert.ok(RULE_SECTIONS.some((s) => s.id === 'formats-2027-roadmap'));
+});
+
+test('getAvailableUnitActions justifica bloqueos por límite de acciones, Outwit, Rango 0 y Battle Fury', () => {
+  const unit = SEED_UNITS[0]; // Black Panther: Range 0, C1 Charge + Outwit
+  const baseState: MatchUnitState = {
+    instanceId: 'bp-rules',
+    unitId: unit.id,
+    name: unit.name,
+    points: 60,
+    startingClick: 1,
+    currentClick: 1,
+    actionTokens: 0,
+    actedThisTurn: false,
+    isKO: false,
+  };
+
+  // Presupuesto de acciones del turno agotado: Charge queda bloqueado con justificación, Outwit FREE sigue disponible
+  const budgetFull = getAvailableUnitActions(unit, baseState, {
+    actionsUsed: 3,
+    actionLimit: 3,
+    hasLivingEnemies: true,
+    hasLivingAllies: true,
+  });
+  const chargeAction = budgetFull.find((a) => a.id === 'charge');
+  assert.equal(chargeAction?.canExecute, false);
+  assert.match(chargeAction?.disabledReason ?? '', /límite de 3 acciones/i);
+  assert.equal(budgetFull.find((a) => a.id === 'outwit')?.canExecute, true);
+
+  // Rango 0 emite ataque a distancia bloqueado con justificación explícita
+  const rangeBlocked = budgetFull.find((a) => a.id === 'range_attack');
+  assert.equal(rangeBlocked?.canExecute, false);
+  assert.match(rangeBlocked?.disabledReason ?? '', /Rango 0/i);
+
+  // Outwit en slot de daño emite tarjeta explícita outwitted:damage con justificación
+  const outwitted = getAvailableUnitActions(unit, { ...baseState, outwittedSlots: ['damage'] });
+  const outwitBlocked = outwitted.find((a) => a.id === 'outwitted:damage');
+  assert.ok(outwitBlocked);
+  assert.equal(outwitBlocked.canExecute, false);
+  assert.match(outwitBlocked.disabledReason ?? '', /Outwit/i);
+});
+
+test('getEffectiveCombatStats suma modificadores de equipamiento 2026 y describeClickPowersSummary lista poderes', () => {
+  const unit = SEED_UNITS[0];
+  const equippedState: MatchUnitState = {
+    instanceId: 'bp-eq',
+    unitId: unit.id,
+    name: unit.name,
+    points: 60,
+    startingClick: 1,
+    currentClick: 1,
+    actionTokens: 0,
+    isKO: false,
+    modifiers: { speed: 0, attack: 1, defense: 0, damage: 0 },
+    equippedItems: [
+      {
+        id: 'eq-1',
+        name: 'Objeto Pesado',
+        effect: '+2 daño',
+        modifiers: { damage: 2, defense: 1 },
+      },
+    ],
+  };
+
+  const baseClick = unit.dial[0];
+  const stats = getEffectiveCombatStats(unit, equippedState);
+  assert.equal(stats.attack, Number(baseClick.attack.value ?? 0) + 1);
+  assert.equal(stats.defense, Number(baseClick.defense.value ?? 0) + 1);
+  assert.equal(stats.damage, Number(baseClick.damage.value ?? 0) + 2);
+
+  const summary = describeClickPowersSummary(unit, 1).join(' · ');
+  assert.match(summary, /Carga/i);
+  assert.match(summary, /Anular/i);
+
+  const summaryOutwitted = describeClickPowersSummary(unit, 1, ['damage']).join(' · ');
+  assert.doesNotMatch(summaryOutwitted, /Anular/i);
 });
