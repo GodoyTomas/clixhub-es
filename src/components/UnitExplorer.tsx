@@ -114,7 +114,12 @@ export function UnitExplorer({ initialUnits, expansions, syncStatus }: UnitExplo
   const units = useMemo(() => {
     const base = cachedUnits ?? featuredUnits;
     if (onlyCustom) return customUnits;
-    if (selectedExpansion !== 'all' || customUnits.length === 0) return base;
+    if (
+      (selectedExpansion !== 'all' && selectedExpansion !== 'all_expansions') ||
+      customUnits.length === 0
+    ) {
+      return base;
+    }
     const seen = new Set(customUnits.map((u) => u.id));
     return [...customUnits, ...base.filter((u) => !seen.has(u.id))];
   }, [cachedUnits, featuredUnits, customUnits, onlyCustom, selectedExpansion]);
@@ -175,24 +180,36 @@ export function UnitExplorer({ initialUnits, expansions, syncStatus }: UnitExplo
     } catch {}
   };
 
-  // Dynamically load ANY of the 339 expansions OR search across ALL 339 expansions by name!
+  // Dynamically load ANY of the 339 expansions, ALL 339 expansions at once, or search globally!
+  const isAllSetsSelected = selectedExpansion === 'all_expansions';
+  const hasGlobalFilter =
+    selectedExpansion === 'all' &&
+    (query.trim().length >= 2 ||
+      selectedUniverse !== 'all' ||
+      selectedFormat !== 'all' ||
+      selectedRarity !== 'all' ||
+      selectedPower !== 'all' ||
+      Boolean(maxPoints) ||
+      onlyOwned ||
+      onlyFavorites);
+
   useEffect(() => {
     if (!hydrated) return;
 
-    const trimmed = query.trim();
-    const currentKey =
-      selectedExpansion !== 'all'
-        ? `exp:${selectedExpansion}`
-        : trimmed.length >= 2
-        ? `q:${trimmed.toLowerCase()}`
-        : 'featured';
+    const currentKey = isAllSetsSelected
+      ? 'all_expansions'
+      : selectedExpansion !== 'all'
+      ? `exp:${selectedExpansion}`
+      : hasGlobalFilter
+      ? 'all_expansions'
+      : 'featured';
 
-    // Already cached in AppContext for this exact search/expansion -> zero flicker on Back!
+    // Already cached in AppContext for this exact scope -> instant filtering with zero flicker!
     if (cachedKey === currentKey && cachedUnits !== null) {
       return;
     }
 
-    if (selectedExpansion !== 'all') {
+    if (selectedExpansion !== 'all' && !isAllSetsSelected) {
       let cancelled = false;
       setSearchingGlobal(false);
       setLoadingExpansion(true);
@@ -216,24 +233,22 @@ export function UnitExplorer({ initialUnits, expansions, syncStatus }: UnitExplo
       };
     }
 
-    // When expansion is 'all' and user types 2+ chars, query ALL 339 expansions!
-    if (trimmed.length >= 2) {
+    // Load complete global catalog (ALL 339 expansions) ONCE when user picks "Todas las expansiones" OR searches/filters!
+    if (isAllSetsSelected || hasGlobalFilter) {
       let cancelled = false;
       const controller = new AbortController();
+      const delay = isAllSetsSelected ? 0 : 200;
       const timer = setTimeout(() => {
         setSearchingGlobal(true);
-        clientSearchGlobalUnits({ q: trimmed }, controller.signal)
+        clientSearchGlobalUnits({}, controller.signal)
           .then((data) => {
             if (!cancelled && Array.isArray(data.units)) {
               setExplorerState((prev) => ({
                 ...prev,
                 cachedUnits: data.units,
-                cachedKey: currentKey,
+                cachedKey: 'all_expansions',
                 globalSearchActive: Boolean(data.searchedAllExpansions),
-                visibleCount: Math.max(
-                  120,
-                  data.units.length <= 200 ? data.units.length : 120
-                ),
+                visibleCount: Math.max(PAGE_SIZE, prev.visibleCount),
               }));
             }
           })
@@ -241,7 +256,7 @@ export function UnitExplorer({ initialUnits, expansions, syncStatus }: UnitExplo
           .finally(() => {
             if (!cancelled) setSearchingGlobal(false);
           });
-      }, 280);
+      }, delay);
 
       return () => {
         cancelled = true;
@@ -260,7 +275,16 @@ export function UnitExplorer({ initialUnits, expansions, syncStatus }: UnitExplo
         visibleCount: PAGE_SIZE,
       }));
     }
-  }, [hydrated, selectedExpansion, query, cachedKey, cachedUnits, globalSearchActive, setExplorerState]);
+  }, [
+    hydrated,
+    selectedExpansion,
+    isAllSetsSelected,
+    hasGlobalFilter,
+    cachedKey,
+    cachedUnits,
+    globalSearchActive,
+    setExplorerState,
+  ]);
 
   const filteredUnits = useMemo(() => {
     const q = query.trim().toLowerCase();
@@ -424,7 +448,12 @@ export function UnitExplorer({ initialUnits, expansions, syncStatus }: UnitExplo
               className="w-full py-3 px-3 rounded-xl bg-surface-950 border border-surface-700 text-sm text-white focus:outline-none focus:border-sky-400"
               aria-label="Seleccionar expansión"
             >
-              <option value="all">Destacadas recientes (5 sets · {featuredUnits.length} figuras)</option>
+              <option value="all_expansions">
+                Todas las expansiones ({liveExpansions.length} sets · catálogo completo)
+              </option>
+              <option value="all">
+                Destacadas recientes (5 sets · {featuredUnits.length} figuras)
+              </option>
               {liveExpansions.map((exp) => (
                 <option key={exp.id} value={exp.id}>
                   [{exp.code}] {exp.name} ({exp.unit_count})

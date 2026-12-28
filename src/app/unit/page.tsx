@@ -1,9 +1,9 @@
 'use client';
 
-import React, { Suspense, useEffect, useRef, useState } from 'react';
+import React, { Suspense, useEffect, useState } from 'react';
 import Link from 'next/link';
 import { useSearchParams } from 'next/navigation';
-import { ArrowLeft, Loader2 } from 'lucide-react';
+import { ArrowLeft, Loader2, RefreshCw } from 'lucide-react';
 import { useApp } from '@/context/AppContext';
 import { clientFetchUnitDetail } from '@/lib/catalog-client';
 import { Unit } from '@/types/heroclix';
@@ -17,7 +17,7 @@ function UnitDetailLoader() {
   const [unit, setUnit] = useState<Unit | null>(null);
   const [loading, setLoading] = useState<boolean>(true);
   const [notFoundError, setNotFoundError] = useState(false);
-  const fetchedIdRef = useRef<string | null>(null);
+  const [retryCounter, setRetryCounter] = useState(0);
 
   useEffect(() => {
     if (!hydrated) return;
@@ -37,12 +37,8 @@ function UnitDetailLoader() {
       return;
     }
 
-    // Avoid duplicate fetch loops for the same id
-    const normalizedId = id.toLowerCase();
-    if (fetchedIdRef.current === normalizedId) return;
-    fetchedIdRef.current = normalizedId;
-
     let cancelled = false;
+    setUnit(null);
     setLoading(true);
     setNotFoundError(false);
 
@@ -56,6 +52,9 @@ function UnitDetailLoader() {
           setNotFoundError(true);
         }
       })
+      .catch(() => {
+        if (!cancelled) setNotFoundError(true);
+      })
       .finally(() => {
         if (!cancelled) setLoading(false);
       });
@@ -63,7 +62,7 @@ function UnitDetailLoader() {
     return () => {
       cancelled = true;
     };
-  }, [hydrated, id, getLocalUnit, cacheUnitOffline]);
+  }, [hydrated, id, retryCounter, getLocalUnit, cacheUnitOffline]);
 
   if (loading && !unit) {
     return (
@@ -81,12 +80,21 @@ function UnitDetailLoader() {
         <p className="text-sm text-slate-400">
           Verificá tu conexión a internet o elegí una figura emulada o guardada en tu equipo offline.
         </p>
-        <Link
-          href="/"
-          className="inline-flex items-center gap-2 px-4 py-2.5 rounded-xl bg-sky-500 text-slate-950 font-black text-xs"
-        >
-          <ArrowLeft className="w-4 h-4" /> Volver al catálogo
-        </Link>
+        <div className="flex flex-wrap items-center justify-center gap-2">
+          <button
+            type="button"
+            onClick={() => setRetryCounter((c) => c + 1)}
+            className="inline-flex items-center gap-2 px-4 py-2.5 rounded-xl bg-emerald-500 text-slate-950 font-black text-xs"
+          >
+            <RefreshCw className="w-4 h-4" /> Reintentar
+          </button>
+          <Link
+            href="/"
+            className="inline-flex items-center gap-2 px-4 py-2.5 rounded-xl bg-sky-500 text-slate-950 font-black text-xs"
+          >
+            <ArrowLeft className="w-4 h-4" /> Volver al catálogo
+          </Link>
+        </div>
       </div>
     );
   }

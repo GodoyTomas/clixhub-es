@@ -7,6 +7,7 @@ const CORE_ASSETS = [
   '/compare',
   '/translate',
   '/emulator',
+  '/judge',
   '/unit',
   '/offline',
   '/manifest.json',

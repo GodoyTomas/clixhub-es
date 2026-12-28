@@ -18,6 +18,7 @@ let memFeaturedUnits: Unit[] | null = null;
 const memSetUnits = new Map<string, Unit[]>();
 const memUnitDetails = new Map<string, Unit>();
 let memGlobalUnits: Unit[] | null = null;
+let memAllWebUnits: Unit[] | null = null;
 let inflightGlobal: Promise<Unit[]> | null = null;
 let inflightWebCatalog: Promise<{ expansions: Expansion[]; units: Unit[] } | null> | null = null;
 
@@ -95,16 +96,28 @@ async function idbSet(key: string, value: unknown): Promise<void> {
   });
 }
 
-async function fetchJsonDirect<T>(url: string, signal?: AbortSignal): Promise<T | null> {
+async function fetchJsonDirect<T>(
+  url: string,
+  signal?: AbortSignal,
+  timeoutMs = 20000
+): Promise<T | null> {
+  const controller = new AbortController();
+  const timer = setTimeout(() => controller.abort(), timeoutMs);
+  const onExternalAbort = () => controller.abort();
+  signal?.addEventListener('abort', onExternalAbort, { once: true });
+
   try {
     const res = await fetch(url, {
       headers: { Accept: 'application/json' },
-      signal,
+      signal: controller.signal,
     });
     if (!res.ok) return null;
     return (await res.json()) as T;
   } catch {
     return null;
+  } finally {
+    clearTimeout(timer);
+    signal?.removeEventListener('abort', onExternalAbort);
   }
 }
 
@@ -253,6 +266,16 @@ export async function clientSearchGlobalUnits(
   }
 
   if (!isNativeMobileRuntime()) {
+    const isUnfilteredAll =
+      !params.q &&
+      !params.keyword &&
+      typeof params.maxPoints !== 'number' &&
+      (!params.format || params.format === 'all');
+
+    if (isUnfilteredAll && memAllWebUnits && memAllWebUnits.length > 0) {
+      return { units: memAllWebUnits, searchedAllExpansions: true };
+    }
+
     const sp = new URLSearchParams();
     sp.set('scope', 'all');
     if (params.q) sp.set('q', params.q);
@@ -262,10 +285,15 @@ export async function clientSearchGlobalUnits(
 
     const data = await fetchJsonDirect<{ units?: Unit[]; searchedAllExpansions?: boolean }>(
       `/api/units?${sp.toString()}`,
-      signal
+      signal,
+      60000
     );
+    const units = data?.units ?? [];
+    if (isUnfilteredAll && units.length > 0) {
+      memAllWebUnits = units;
+    }
     return {
-      units: data?.units ?? [],
+      units,
       searchedAllExpansions: Boolean(data?.searchedAllExpansions),
     };
   }

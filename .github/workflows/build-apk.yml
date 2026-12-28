@@ -1,16 +1,8 @@
 name: ClixHub ES — Compilar APK Android
 
 on:
+  # Solo ejecución manual desde la pestaña Actions de GitHub (desactivado en push automático)
   workflow_dispatch:
-  push:
-    branches: [main]
-    paths:
-      - 'src/**'
-      - 'public/**'
-      - 'android/**'
-      - 'capacitor.config.ts'
-      - 'next.config.mjs'
-      - 'package.json'
 
 jobs:
   build-apk:
@@ -19,10 +11,10 @@ jobs:
       - name: Checkout repositorio
         uses: actions/checkout@v4
 
-      - name: Configurar Node.js 20
+      - name: Configurar Node.js 22
         uses: actions/setup-node@v4
         with:
-          node-version: '20'
+          node-version: '22'
           cache: 'npm'
 
       - name: Configurar Java 17
@@ -43,6 +35,7 @@ jobs:
       - name: Compilar APK Android instalable
         working-directory: android
         run: |
+          sed -i 's/\r$//' gradlew
           chmod +x gradlew
           ./gradlew assembleDebug
 

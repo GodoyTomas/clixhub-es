@@ -116,7 +116,7 @@ export const POWER_COLOR_STYLES: Record<PowerColor, PowerColorStyle> = {
   },
 };
 
-const PAC_VERSION = 'PAC 2025';
+const PAC_VERSION = 'PAC 2026';
 
 export const PAC_POWERS: PacPower[] = [
   // ===================== SPEED (12) =====================
@@ -222,12 +222,12 @@ export const PAC_POWERS: PacPower[] = [
     color: 'purple',
     name_en: 'Force Blast',
     name_es: 'Onda de Fuerza (Force Blast)',
-    action_type: 'POWER / FREE',
-    summary_es: 'Empuja (Knockback) a un personaje rival adyacente.',
+    action_type: 'POWER / PASIVO',
+    summary_es: 'Empuja (Knockback) a un rival en rango mínimo 4 o en ataques.',
     description_en:
-      'POWER: Roll a d6 and knock back an adjacent opposing character equal to the result. Also, KNOCKBACK on attacks.',
+      'POWER: Minimum range value 4. Roll a d6 and knock back a target opposing character within range and line of fire equal to the result. Also, KNOCKBACK on attacks.',
     description_es:
-      'POWER: Lanza 1d6 y empuja (Knockback) a un personaje rival adyacente tantas casillas como el resultado. Además, otorga Knockback en tus ataques.',
+      'POWER (Rango mínimo 4): Lanza 1d6 y empuja (Knockback) a un personaje rival objetivo dentro de alcance y línea de visión tantas casillas como el resultado. Además, otorga Knockback en tus ataques.',
     version: PAC_VERSION,
   },
   {
@@ -320,11 +320,11 @@ export const PAC_POWERS: PacPower[] = [
     name_en: 'Pulse Wave',
     name_es: 'Onda de Pulso (Pulse Wave)',
     action_type: 'RANGE',
-    summary_es: 'Ignora poderes y habilidades en área de medio rango; inflige daño fijo.',
+    summary_es: 'Rango fijo de 4; ignora poderes y habilidades en área e inflige daño fijo.',
     description_en:
-      'RANGE: Halve range (minimum 4). Other characters within range can\'t use powers or abilities for this action. Make a range attack targeting all characters (or one character for normal damage) within range; if targeting multiple, deal 1 damage to each hit.',
+      'RANGE: Range value becomes 4. Other characters within range can\'t use powers or abilities for this action. Make a range attack targeting all characters within range (1 damage to each hit) or a single target for printed damage.',
     description_es:
-      'RANGE: Divide tu Rango a la mitad (mínimo 4). Los demás personajes dentro de ese alcance no pueden usar poderes ni habilidades durante esta acción. Ataca a todos los personajes dentro de alcance (1 de daño a cada golpeado) o a uno solo por daño normal.',
+      'RANGE (Rango fijo 4): El rango pasa a ser 4. Los demás personajes dentro de ese alcance no pueden usar poderes ni habilidades durante esta acción. Ataca a todos los personajes en alcance (1 de daño a cada golpeado) o a un único objetivo por daño impreso.',
     version: PAC_VERSION,
   },
   {
@@ -334,11 +334,11 @@ export const PAC_POWERS: PacPower[] = [
     name_en: 'Quake',
     name_es: 'Terremoto (Quake)',
     action_type: 'CLOSE',
-    summary_es: 'Ataca a todos los rivales adyacentes, inflige 2 de daño y empuja (Knockback).',
+    summary_es: 'Ataca a todos los rivales adyacentes (2 daño + Knockback) y destruye terreno destructible adyacente.',
     description_en:
-      'CLOSE: Make a close attack targeting all opposing characters this character can target. Each hit character is dealt 2 damage instead of normal damage and knocked back.',
+      'CLOSE: Make a close attack targeting all opposing characters this character can target. Each hit character is dealt 2 damage instead of normal damage and knocked back. Also destroys all adjacent destructible terrain.',
     description_es:
-      'CLOSE: Realiza un ataque cuerpo a cuerpo contra todos los personajes rivales adyacentes. Cada rival golpeado recibe 2 de daño y es empujado (Knockback).',
+      'CLOSE: Realiza un ataque cuerpo a cuerpo contra todos los personajes rivales adyacentes. Cada rival golpeado recibe 2 de daño y es empujado (Knockback). Además, destruye automáticamente todo el terreno destructible adyacente.',
     version: PAC_VERSION,
   },
   {
@@ -446,11 +446,11 @@ export const PAC_POWERS: PacPower[] = [
     name_en: 'Telekinesis',
     name_es: 'Telequinesis (Telekinesis)',
     action_type: 'POWER',
-    summary_es: 'Recoloca un personaje aliado u objeto hasta 6 casillas.',
+    summary_es: 'Recoloca un personaje aliado u objeto en rango mínimo 4.',
     description_en:
-      'POWER: Minimum range value 6. Place one target friendly character or object within range and line of fire into another square within 6 squares and line of fire.',
+      'POWER: Minimum range value 4. Place one target friendly character or object within range and line of fire into another square within range (min. 4) and line of fire.',
     description_es:
-      'POWER (Rango mínimo 6): Elige un personaje aliado u objeto dentro de alcance y línea de visión, y colócalo en otra casilla dentro de 6 casillas y línea de visión.',
+      'POWER (Rango mínimo 4): Elige un personaje aliado u objeto dentro de alcance y línea de visión, y colócalo en otra casilla dentro de alcance (mín. 4 casillas) y línea de visión.',
     version: PAC_VERSION,
   },
 
@@ -692,11 +692,11 @@ export const PAC_POWERS: PacPower[] = [
     name_en: 'Probability Control',
     name_es: 'Control de Probabilidad (Probability Control)',
     action_type: 'REACCION',
-    summary_es: 'Una vez por turno, obliga a repetir una tirada de dados dentro de 6 casillas.',
+    summary_es: 'Una vez por turno, obliga a repetir una tirada de dados (Rango mínimo 4).',
     description_en:
-      'Once per turn, you may reroll a target character\'s attack roll or break away roll within 6 squares and line of fire.',
+      'Once per turn, Minimum range value 4. You may reroll a target character\'s attack roll or break away roll within range and line of fire.',
     description_es:
-      'Una vez por turno, puedes obligar a repetir una tirada de ataque o Break Away de un personaje objetivo dentro de 6 casillas y línea de visión.',
+      'Una vez por turno (Rango mínimo 4): puedes obligar a repetir una tirada de ataque o Break Away de un personaje objetivo dentro de alcance y línea de visión.',
     version: PAC_VERSION,
   },
   {
@@ -745,11 +745,11 @@ export const PAC_POWERS: PacPower[] = [
     name_en: 'Perplex',
     name_es: 'Perplejidad (Perplex)',
     action_type: 'FREE',
-    summary_es: 'Modifica +1 o -1 un valor de combate (excepto Daño si es -1) dentro de 6 casillas.',
+    summary_es: 'Modifica +1 o -1 un valor de combate (Daño solo +1) con Rango mínimo 4.',
     description_en:
-      'FREE: Minimum range value 6. Choose a target character within range and line of fire. Modify one of its combat values +1 or -1 (damage can only be modified +1) until your next turn.',
+      'FREE: Minimum range value 4. Choose a target character within range and line of fire. Modify one of its combat values +1 or -1 (damage can only be modified +1) until your next turn.',
     description_es:
-      'FREE (Rango mínimo 6): Elige un personaje dentro de alcance y línea de visión. Modifica uno de sus valores de combate +1 o -1 (el Daño solo puede modificarse +1) hasta tu próximo turno.',
+      'FREE (Rango mínimo 4): Elige un personaje dentro de alcance y línea de visión. Modifica uno de sus valores de combate +1 o -1 (el Daño solo puede modificarse +1) hasta tu próximo turno.',
     version: PAC_VERSION,
   },
   {
@@ -759,11 +759,11 @@ export const PAC_POWERS: PacPower[] = [
     name_en: 'Outwit',
     name_es: 'Anular (Outwit)',
     action_type: 'FREE',
-    summary_es: 'Cancela un poder estándar o especial de un rival dentro de 6 casillas.',
+    summary_es: 'Cancela un poder estándar o especial de un rival (Rango mínimo 4).',
     description_en:
-      'FREE: Minimum range value 6. Choose a target opposing character within range and line of fire and a standard or special power it can use. That character can\'t use that power until your next turn.',
+      'FREE: Minimum range value 4. Choose a target opposing character within range and line of fire and a standard or special power it can use. That character can\'t use that power until your next turn.',
     description_es:
-      'FREE (Rango mínimo 6): Elige un personaje rival dentro de alcance y línea de visión y un poder estándar o especial que pueda usar. No podrá usar ese poder hasta tu próximo turno.',
+      'FREE (Rango mínimo 4): Elige un personaje rival dentro de alcance y línea de visión y un poder estándar o especial que pueda usar. No podrá usar ese poder hasta tu próximo turno.',
     version: PAC_VERSION,
   },
   {

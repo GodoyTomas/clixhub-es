@@ -5,6 +5,7 @@ import Link from 'next/link';
 import { usePathname } from 'next/navigation';
 import {
   BookOpen,
+  Bot,
   Copy,
   Cpu,
   Download,
@@ -36,6 +37,7 @@ const NAV_ITEMS = [
   { href: '/emulator', label: 'Emulador', icon: Cpu },
   { href: '/teams', label: 'Equipos', icon: Users },
   { href: '/play', label: 'Partida', icon: Swords },
+  { href: '/judge', label: 'Juez IA', icon: Bot },
   { href: '/rules', label: 'Reglas & PAC', icon: BookOpen },
   { href: '/translate', label: 'Traductor', icon: Languages },
 ];
@@ -389,7 +391,7 @@ export function AppShell({ children }: { children: React.ReactNode }) {
 
       {/* Mobile Native-Style Bottom Tab Bar */}
       <nav className="md:hidden fixed bottom-0 inset-x-0 z-40 border-t border-surface-700/90 bg-surface-950/95 backdrop-blur-lg safe-bottom">
-        <div className="grid grid-cols-6 h-16">
+        <div className="grid grid-cols-7 h-16">
           {NAV_ITEMS.map(({ href, label, icon: Icon }) => {
             const active =
               href === '/'

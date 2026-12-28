@@ -1,6 +1,7 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import { getPacPower, PAC_BY_ID, PAC_POWERS } from '../src/data/pac-powers';
+import { RULES_VERSION, RULE_SECTIONS } from '../src/data/rules-data';
 import {
   applyClearingPhase,
   applyDamageWithStopRule,
@@ -269,4 +270,17 @@ test('POINT_LIMIT_OPTIONS cubre 300 a 1000 y detectTextRollHint detecta dado o m
   assert.ok(actions.some((a) => a.id === 'break_away' && a.hasAutoBreakAway === true));
   assert.ok(actions.some((a) => a.kind === 'SPECIAL'));
   assert.ok(actions.some((a) => a.kind === 'TRAIT'));
+});
+
+test('PAC 2026 y Reglamento 2026-2027 reflejan Rango mínimo 4, Pulse Wave 4, Quake y rotación 3 años', () => {
+  assert.match(RULES_VERSION, /2026/);
+  assert.match(PAC_BY_ID.outwit.description_es, /Rango mínimo 4/i);
+  assert.match(PAC_BY_ID.perplex.description_es, /Rango mínimo 4/i);
+  assert.match(PAC_BY_ID.probability_control.description_es, /Rango mínimo 4/i);
+  assert.match(PAC_BY_ID.telekinesis.description_es, /Rango mínimo 4/i);
+  assert.match(PAC_BY_ID.pulse_wave.description_es, /Rango fijo 4/i);
+  assert.match(PAC_BY_ID.quake.description_es, /terreno destructible/i);
+  assert.ok(RULE_SECTIONS.some((s) => s.id === 'core-2026-clarifications'));
+  assert.ok(RULE_SECTIONS.some((s) => s.id === 'keyphrase-equipment-bystanders-2026'));
+  assert.ok(RULE_SECTIONS.some((s) => s.id === 'formats-2027-roadmap'));
 });

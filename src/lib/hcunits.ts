@@ -32,6 +32,20 @@ const globalIndexCache: { entry: CacheEntry<Unit[]> | null; inflight: Promise<Un
 const GLOBAL_INDEX_PATH = path.join(process.cwd(), 'data', 'global-units-index.json');
 const GLOBAL_INDEX_TTL_MS = 24 * 60 * 60 * 1000;
 
+async function fetchWithTimeout(url: string, timeoutMs = 15000): Promise<Response> {
+  const controller = new AbortController();
+  const timer = setTimeout(() => controller.abort(), timeoutMs);
+  try {
+    return await fetch(url, {
+      headers: { Accept: 'application/json' },
+      next: { revalidate: 3600 },
+      signal: controller.signal,
+    });
+  } finally {
+    clearTimeout(timer);
+  }
+}
+
 export async function fetchHcUnitsExpansions(): Promise<Expansion[] | null> {
   const now = Date.now();
   if (setsCache.entry && setsCache.entry.expiresAt > now) {
@@ -39,10 +53,7 @@ export async function fetchHcUnitsExpansions(): Promise<Expansion[] | null> {
   }
 
   try {
-    const res = await fetch(`${HCUNITS_BASE}/sets/`, {
-      headers: { Accept: 'application/json' },
-      next: { revalidate: 3600 },
-    });
+    const res = await fetchWithTimeout(`${HCUNITS_BASE}/sets/`, 15000);
     if (!res.ok) return null;
     const raw: HcUnitsSetSummary[] = await res.json();
     const expansions = raw.map(normalizeHcSet);
@@ -62,10 +73,7 @@ export async function fetchHcUnitsBySet(setId: string): Promise<Unit[] | null> {
   }
 
   try {
-    const res = await fetch(`${HCUNITS_BASE}/sets/${encodeURIComponent(key)}/`, {
-      headers: { Accept: 'application/json' },
-      next: { revalidate: 3600 },
-    });
+    const res = await fetchWithTimeout(`${HCUNITS_BASE}/sets/${encodeURIComponent(key)}/`, 15000);
     if (!res.ok) return null;
     const data: { id: string; name: string; unit_list?: HcUnitsListItem[] } = await res.json();
     const items = (data.unit_list ?? []).filter((u) => !u.type || u.type === 'character');
@@ -86,10 +94,7 @@ export async function fetchHcUnitDetail(unitId: string): Promise<Unit | null> {
   }
 
   try {
-    const res = await fetch(`${HCUNITS_BASE}/units/${encodeURIComponent(key)}/`, {
-      headers: { Accept: 'application/json' },
-      next: { revalidate: 3600 },
-    });
+    const res = await fetchWithTimeout(`${HCUNITS_BASE}/units/${encodeURIComponent(key)}/`, 15000);
     if (!res.ok) return null;
     const detail: HcUnitsDetail = await res.json();
     const expansions = await fetchHcUnitsExpansions();

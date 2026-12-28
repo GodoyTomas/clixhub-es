@@ -163,8 +163,10 @@ function mapBaseSize(dimensions?: string): BaseSize {
 function inferFormats(releaseDate?: string, rarity?: UnitRarity): FormatLegality[] {
   const formats: FormatLegality[] = ['Golden'];
   const year = releaseDate ? Number(releaseDate.slice(0, 4)) : 0;
+  // Modern Age 3-year rolling legality window (WizKids 3-year policy)
+  const modernCutoffYear = new Date().getFullYear() - 2;
   if (year >= 2017) formats.push('Silver');
-  if (year >= 2023) formats.push('Modern');
+  if (year >= modernCutoffYear) formats.push('Modern');
   if (rarity === 'Common' || rarity === 'Uncommon' || rarity === 'Rare') {
     formats.push('Pulp');
   }

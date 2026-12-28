@@ -53,6 +53,7 @@ export function UnitComparator() {
     for (const id of missing) attemptedFetchRef.current.add(id);
 
     let cancelled = false;
+    let completed = false;
     setLoading(true);
     Promise.all(
       missing.map((id) =>
@@ -63,6 +64,7 @@ export function UnitComparator() {
     )
       .then((results) => {
         if (cancelled) return;
+        completed = true;
         const map: Record<string, Unit> = {};
         for (const item of results) {
           if (item) {
@@ -80,6 +82,9 @@ export function UnitComparator() {
 
     return () => {
       cancelled = true;
+      if (!completed) {
+        for (const id of missing) attemptedFetchRef.current.delete(id);
+      }
     };
   }, [compareUnitIds, loadedUnits, getLocalUnit, cacheUnitOffline]);
 

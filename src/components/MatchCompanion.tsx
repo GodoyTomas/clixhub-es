@@ -5,6 +5,7 @@ import Link from 'next/link';
 import {
   Ban,
   BookOpen,
+  Bot,
   CheckCircle2,
   Clock,
   Coins,
@@ -61,8 +62,9 @@ import {
   Unit,
 } from '@/types/heroclix';
 import { InteractiveDial } from './InteractiveDial';
-import { DiceRoller } from './DiceRoller';
+import { DiceRoller, HeroClixDieFace } from './DiceRoller';
 import { MatchSetupMenu } from './MatchSetupMenu';
+import { AiJudgeChat } from './AiJudgeChat';
 
 interface MatchCompanionProps {
   units: Unit[];
@@ -124,6 +126,7 @@ interface PendingAttackResolution {
   hit: boolean;
   isCrit: boolean;
   isCritMiss: boolean;
+  baseRawDamage: number;
   rawDamage: number;
   usedBlades: boolean;
   hasSuperSenses: boolean;
@@ -133,6 +136,8 @@ interface PendingAttackResolution {
   mastermindTargetId: string | null;
   hasMystics: boolean;
   mysticsApplied: boolean;
+  hasKnockback: boolean;
+  knockbackCrashApplied: boolean;
   evaded: boolean | null;
   imperviousSaved: boolean | null;
   hasStealEnergy: boolean;
@@ -167,8 +172,9 @@ export function MatchCompanion({ units }: MatchCompanionProps) {
   const [selectedInstanceId, setSelectedInstanceId] = useState<string | null>(null);
   const [rosterTab, setRosterTab] = useState<'active' | 'opponent' | 'both'>('both');
   const [pacModalOpen, setPacModalOpen] = useState(false);
+  const [aiModalOpen, setAiModalOpen] = useState(false);
   const [pacSearch, setPacSearch] = useState('');
-  const [showDice, setShowDice] = useState(false);
+  const [showDice, setShowDice] = useState(true);
   const [showModifiers, setShowModifiers] = useState(false);
   const [showLog, setShowLog] = useState(true);
   const [addUnitModalFor, setAddUnitModalFor] = useState<'p1' | 'p2' | null>(null);
@@ -247,6 +253,7 @@ export function MatchCompanion({ units }: MatchCompanionProps) {
     for (const id of idsToFetch) attemptedFetchRef.current.add(id);
 
     let cancelled = false;
+    let completed = false;
     Promise.all(
       idsToFetch.map((id) =>
         clientFetchUnitDetail(id)
@@ -255,6 +262,7 @@ export function MatchCompanion({ units }: MatchCompanionProps) {
       )
     ).then((results) => {
       if (cancelled) return;
+      completed = true;
       const updates: Record<string, Unit> = {};
       for (const item of results) {
         if (item) {
@@ -269,6 +277,9 @@ export function MatchCompanion({ units }: MatchCompanionProps) {
 
     return () => {
       cancelled = true;
+      if (!completed) {
+        for (const id of idsToFetch) attemptedFetchRef.current.delete(id);
+      }
     };
   }, [allMatchUnitIdsKey, detailedUnits, getLocalUnit, cacheUnitOffline]);
 
@@ -1040,24 +1051,24 @@ export function MatchCompanion({ units }: MatchCompanionProps) {
     const totalAttack = effectiveAtk + sum;
     const hit = !isCritMiss && (isCrit || totalAttack >= defCalc.defense);
 
-    let rawDamage = activeStats.damage + cceBonus + rceBonus;
+    let baseRawDamage = activeStats.damage + cceBonus + rceBonus;
     let usedBlades = false;
     if (activeAction.id === 'quake') {
-      rawDamage = 2;
+      baseRawDamage = 2;
     } else if (activeAction.id === 'pulse_wave') {
-      rawDamage = 1;
+      baseRawDamage = 1;
     } else if (activeAction.id === 'incapacitate') {
-      rawDamage = targetUnitState.actionTokens >= 2 ? 1 : 0;
+      baseRawDamage = targetUnitState.actionTokens >= 2 ? 1 : 0;
     } else if (
       hit &&
       attackKind === 'close' &&
       useBladesOpt &&
       activePowers.attack === 'blades_claws_fangs'
     ) {
-      rawDamage = rollDie(6);
+      baseRawDamage = rollDie(6);
       usedBlades = true;
     }
-    if (isCrit) rawDamage += 1;
+    const rawDamage = baseRawDamage + (isCrit ? 1 : 0);
 
     // Assign action token to attacker now!
     const nextTokens = Math.min(2, validSelectedUnit.actionTokens + 1) as 0 | 1 | 2;
@@ -1074,19 +1085,24 @@ export function MatchCompanion({ units }: MatchCompanionProps) {
           category: 'dice',
           message: `🎲 ${validSelectedUnit.name} (${activeAction.label}) → ${targetUnitState.name}: 2d6 [${d1},${d2}] + ${effectiveAtk} = ${totalAttack} vs Def ${defCalc.defense} → ${
             isCrit
-              ? '¡CRÍTICO!'
+              ? `🔥 ¡CRITICAL HIT! (Doble 6 · Impacto automático · ${rawDamage} daño)`
               : isCritMiss
-              ? '¡FALLO CRÍTICO! (1 daño inevitable al atacante)'
+              ? '💀 ¡CRITICAL MISS! (Doble 1 · Fallo automático · 1 daño inevitable al atacante)'
               : hit
-              ? `¡IMPACTO! (${rawDamage} daño bruto${usedBlades ? ' vía Blades' : ''})`
-              : 'Falló'
+              ? `¡IMPACTO!${d1 === d2 ? ` (Dobles ${d1}-${d2})` : ''} (${rawDamage} daño bruto${usedBlades ? ' vía Blades' : ''})`
+              : `Falló${d1 === d2 ? ` (Dobles ${d1}-${d2})` : ''}`
           }`,
         },
       }
     );
 
-    if (isCritMiss) {
-      applyDamageWithStop(validSelectedUnit, 1, 'Fallo Crítico doble 1');
+    if (isCrit) {
+      if (soundEnabled) playAlertBeep(false);
+      showToast(`🔥 ¡CRITICAL HIT! Doble 6 en ${validSelectedUnit.name} (+1 daño automático)`);
+    } else if (isCritMiss) {
+      if (soundEnabled) playAlertBeep(true);
+      showToast(`💀 ¡CRITICAL MISS! Doble 1 en ${validSelectedUnit.name} (1 daño inevitable)`);
+      applyDamageWithStop(validSelectedUnit, 1, 'Critical Miss (Doble 1)');
     }
 
     const hasMastermind =
@@ -1094,6 +1110,10 @@ export function MatchCompanion({ units }: MatchCompanionProps) {
     const hasMystics =
       activeAction.id !== 'pulse_wave' &&
       Boolean(defenderCatalog?.team_abilities?.includes('mystics'));
+    const hasKnockback =
+      activeAction.id === 'quake' ||
+      activePowers.speed === 'force_blast' ||
+      (attackKind === 'close' && activePowers.attack === 'super_strength');
 
     setPendingAttack({
       actionId: activeAction.id,
@@ -1112,6 +1132,7 @@ export function MatchCompanion({ units }: MatchCompanionProps) {
       hit,
       isCrit,
       isCritMiss,
+      baseRawDamage,
       rawDamage,
       usedBlades,
       hasSuperSenses:
@@ -1124,6 +1145,8 @@ export function MatchCompanion({ units }: MatchCompanionProps) {
       mastermindTargetId: null,
       hasMystics,
       mysticsApplied: false,
+      hasKnockback,
+      knockbackCrashApplied: false,
       evaded: null,
       imperviousSaved: null,
       hasStealEnergy: attackKind === 'close' && activePowers.attack === 'steal_energy',
@@ -1226,16 +1249,33 @@ export function MatchCompanion({ units }: MatchCompanionProps) {
     const isCritMiss = d1 === 1 && d2 === 1;
     const totalAttack = pendingAttack.attackStat + sum;
     const hit = !isCritMiss && (isCrit || totalAttack >= pendingAttack.defenderDefense);
+    const nextRawDamage = pendingAttack.baseRawDamage + (isCrit ? 1 : 0);
 
     mutateMatch(
       () => ({}),
       {
         category: 'dice',
-        message: `🔮 Probability Control / TTPC: re-tirada 2d6 → [${d1},${d2}] + ${pendingAttack.attackStat} = ${totalAttack} vs Def ${pendingAttack.defenderDefense} (${
-          hit ? '¡IMPACTO!' : 'Falló'
-        }).`,
+        message: `🔮 Probability Control / TTPC: re-tirada 2d6 → [${d1},${d2}] + ${pendingAttack.attackStat} = ${totalAttack} vs Def ${pendingAttack.defenderDefense} → ${
+          isCrit
+            ? `🔥 ¡CRITICAL HIT! (Doble 6 · ${nextRawDamage} daño)`
+            : isCritMiss
+            ? '💀 ¡CRITICAL MISS! (Doble 1 · 1 daño inevitable al atacante)'
+            : hit
+            ? '¡IMPACTO!'
+            : 'Falló'
+        }.`,
       }
     );
+
+    if (isCrit) {
+      if (soundEnabled) playAlertBeep(false);
+      showToast(`🔥 ¡CRITICAL HIT tras re-tirada! Doble 6 (+1 daño)`);
+    } else if (isCritMiss) {
+      if (soundEnabled) playAlertBeep(true);
+      showToast(`💀 ¡CRITICAL MISS tras re-tirada! Doble 1 (1 daño inevitable)`);
+      const atk = allUnitsFlat.find((u) => u.instanceId === pendingAttack.attackerId);
+      if (atk) applyDamageWithStop(atk, 1, 'Critical Miss tras Prob (Doble 1)');
+    }
 
     setPendingAttack((prev) =>
       prev
@@ -1246,6 +1286,7 @@ export function MatchCompanion({ units }: MatchCompanionProps) {
             hit,
             isCrit,
             isCritMiss,
+            rawDamage: nextRawDamage,
             evaded: null,
             imperviousSaved: null,
             applied: !hit,
@@ -1485,6 +1526,14 @@ export function MatchCompanion({ units }: MatchCompanionProps) {
               }`}
             >
               <Dices className="w-4 h-4" /> Dados
+            </button>
+            <button
+              type="button"
+              onClick={() => setAiModalOpen(true)}
+              className="inline-flex items-center gap-1 px-2.5 py-2 rounded-xl bg-purple-500/20 hover:bg-purple-500/35 border border-purple-400/50 text-purple-200 text-xs font-bold"
+              title="Preguntar al Juez IA sobre la partida actual o reglas"
+            >
+              <Bot className="w-4 h-4" /> Juez IA
             </button>
             <button
               type="button"
@@ -2030,21 +2079,53 @@ export function MatchCompanion({ units }: MatchCompanionProps) {
                       : 'bg-surface-900 border-rose-500/50'
                   }`}
                 >
-                  <div className="flex items-start justify-between gap-2">
-                    <div>
-                      <p className="text-[11px] font-bold uppercase text-sky-300">
-                        Resolución de Ataque · {pendingAttack.actionLabel}
-                      </p>
-                      <h3 className="font-black text-base text-white">
-                        {pendingAttack.attackerName} → {pendingAttack.defenderName}
-                      </h3>
-                      <p className="text-xs text-slate-300 font-mono">
-                        2d6 [{pendingAttack.dice.join(', ')}] + {pendingAttack.attackStat} ={' '}
-                        <strong>{pendingAttack.totalAttack}</strong> vs Def{' '}
-                        <strong>{pendingAttack.defenderDefense}</strong>
-                        {pendingAttack.defenseBonuses.length > 0 &&
-                          ` (${pendingAttack.defenseBonuses.join(', ')})`}
-                      </p>
+                  <div className="flex items-start justify-between gap-3">
+                    <div className="flex items-center gap-3">
+                      <div className="flex items-center gap-1.5 shrink-0">
+                        <HeroClixDieFace
+                          value={pendingAttack.dice[0]}
+                          size="md"
+                          highlight={
+                            pendingAttack.isCrit
+                              ? 'crit'
+                              : pendingAttack.isCritMiss
+                              ? 'miss'
+                              : pendingAttack.dice[0] === pendingAttack.dice[1]
+                              ? 'doubles'
+                              : 'normal'
+                          }
+                        />
+                        <HeroClixDieFace
+                          value={pendingAttack.dice[1]}
+                          size="md"
+                          highlight={
+                            pendingAttack.isCrit
+                              ? 'crit'
+                              : pendingAttack.isCritMiss
+                              ? 'miss'
+                              : pendingAttack.dice[0] === pendingAttack.dice[1]
+                              ? 'doubles'
+                              : 'normal'
+                          }
+                        />
+                      </div>
+                      <div>
+                        <p className="text-[11px] font-bold uppercase text-sky-300">
+                          Resolución de Ataque 2d6 · {pendingAttack.actionLabel}
+                        </p>
+                        <h3 className="font-black text-base text-white">
+                          {pendingAttack.attackerName} → {pendingAttack.defenderName}
+                        </h3>
+                        <p className="text-xs text-slate-300 font-mono">
+                          2d6 ({pendingAttack.dice[0]} + {pendingAttack.dice[1]} ={' '}
+                          {pendingAttack.dice[0] + pendingAttack.dice[1]}) +{' '}
+                          {pendingAttack.attackStat} ={' '}
+                          <strong>{pendingAttack.totalAttack}</strong> vs Def{' '}
+                          <strong>{pendingAttack.defenderDefense}</strong>
+                          {pendingAttack.defenseBonuses.length > 0 &&
+                            ` (${pendingAttack.defenseBonuses.join(', ')})`}
+                        </p>
+                      </div>
                     </div>
                     <button
                       type="button"
@@ -2054,6 +2135,55 @@ export function MatchCompanion({ units }: MatchCompanionProps) {
                       <X className="w-4 h-4" />
                     </button>
                   </div>
+
+                  {pendingAttack.isCrit && (
+                    <div className="p-2.5 rounded-xl bg-amber-400/20 border border-amber-400 text-amber-100 text-xs font-black flex items-center gap-2">
+                      <Flame className="w-4 h-4 text-amber-300 shrink-0" />
+                      ¡CRITICAL HIT! (Doble 6) — Impacto automático e inflige +1 de daño adicional ({pendingAttack.rawDamage} daño bruto).
+                    </div>
+                  )}
+
+                  {pendingAttack.isCritMiss && (
+                    <div className="p-2.5 rounded-xl bg-rose-600/25 border border-rose-500 text-rose-100 text-xs font-black flex items-center gap-2">
+                      <Skull className="w-4 h-4 text-rose-300 shrink-0" />
+                      ¡CRITICAL MISS! (Doble 1) — Fallo automático y {pendingAttack.attackerName} recibe 1 de daño inevitable.
+                    </div>
+                  )}
+
+                  {!pendingAttack.isCrit &&
+                    !pendingAttack.isCritMiss &&
+                    pendingAttack.dice[0] === pendingAttack.dice[1] && (
+                      <div className="px-2.5 py-1.5 rounded-lg bg-sky-500/15 border border-sky-400/40 text-sky-200 text-[11px] font-bold">
+                        DOBLES ({pendingAttack.dice[0]}-{pendingAttack.dice[1]}) — En reglas modernas 2026 NO genera retroceso (Knockback) automático; solo activa habilidades que pidan dobles (sobre el resultado final tras re-tiradas).
+                      </div>
+                    )}
+
+                  {pendingAttack.hit && !pendingAttack.evaded && pendingAttack.hasKnockback && (
+                    <div className="px-2.5 py-2 rounded-xl bg-indigo-500/15 border border-indigo-400/50 text-indigo-100 text-xs flex flex-wrap items-center justify-between gap-2">
+                      <span className="font-bold">
+                        💨 KNOCKBACK activo: empuja a {pendingAttack.defenderName} (+1 daño si choca con muro/bloqueante o cae de elevado).
+                      </span>
+                      {!pendingAttack.knockbackCrashApplied && (
+                        <button
+                          type="button"
+                          onClick={() => {
+                            const targetId =
+                              pendingAttack.mastermindTargetId ?? pendingAttack.defenderId;
+                            const target = allUnitsFlat.find((u) => u.instanceId === targetId);
+                            if (target) {
+                              applyDamageWithStop(target, 1, 'Daño por choque/caída de Knockback');
+                            }
+                            setPendingAttack((p) =>
+                              p ? { ...p, knockbackCrashApplied: true } : null
+                            );
+                          }}
+                          className="px-2.5 py-1 rounded-lg bg-indigo-500 hover:bg-indigo-400 text-white text-[11px] font-black shrink-0"
+                        >
+                          +1 daño choque/caída
+                        </button>
+                      )}
+                    </div>
+                  )}
 
                   <div className="flex flex-wrap items-center gap-2">
                     {!pendingAttack.applied && (
@@ -2727,6 +2857,35 @@ export function MatchCompanion({ units }: MatchCompanionProps) {
                   </div>
                 </div>
               ))}
+            </div>
+          </div>
+        </div>
+      )}
+
+      {/* Quick In-Match AI Judge Modal */}
+      {aiModalOpen && (
+        <div
+          className="fixed inset-0 z-50 bg-black/80 backdrop-blur-sm flex items-center justify-center p-4"
+          onClick={() => setAiModalOpen(false)}
+        >
+          <div
+            className="bg-surface-900 border border-purple-500/50 rounded-2xl max-w-2xl w-full max-h-[88vh] flex flex-col overflow-hidden"
+            onClick={(e) => e.stopPropagation()}
+          >
+            <div className="p-4 border-b border-surface-800 flex items-center justify-between gap-3">
+              <h3 className="font-black text-white flex items-center gap-2">
+                <Bot className="w-5 h-5 text-purple-400" /> Juez IA HeroClix (Con Contexto de Partida)
+              </h3>
+              <button
+                type="button"
+                onClick={() => setAiModalOpen(false)}
+                className="p-1.5 rounded-lg bg-surface-800 text-slate-300"
+              >
+                <X className="w-5 h-5" />
+              </button>
+            </div>
+            <div className="p-4 overflow-y-auto">
+              <AiJudgeChat compact />
             </div>
           </div>
         </div>

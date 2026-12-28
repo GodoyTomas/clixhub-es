@@ -34,6 +34,7 @@ interface RollRecord {
   sides: number;
   summary: string;
   tone: 'success' | 'crit' | 'fail' | 'neutral';
+  critKind?: 'critical_hit' | 'critical_miss' | 'doubles' | null;
 }
 
 const DIE_SIZES: Array<{ sides: DieSides; label: string; accent: string }> = [
@@ -44,6 +45,81 @@ const DIE_SIZES: Array<{ sides: DieSides; label: string; accent: string }> = [
   { sides: 20, label: 'd20', accent: 'border-amber-500/60 bg-amber-500/15 text-amber-200' },
   { sides: 100, label: 'd100', accent: 'border-rose-500/60 bg-rose-500/15 text-rose-200' },
 ];
+
+const PIP_POSITIONS: Record<number, Array<[number, number]>> = {
+  1: [[50, 50]],
+  2: [
+    [28, 28],
+    [72, 72],
+  ],
+  3: [
+    [28, 28],
+    [50, 50],
+    [72, 72],
+  ],
+  4: [
+    [28, 28],
+    [72, 28],
+    [28, 72],
+    [72, 72],
+  ],
+  5: [
+    [28, 28],
+    [72, 28],
+    [50, 50],
+    [28, 72],
+    [72, 72],
+  ],
+  6: [
+    [28, 24],
+    [72, 24],
+    [28, 50],
+    [72, 50],
+    [28, 76],
+    [72, 76],
+  ],
+};
+
+export function HeroClixDieFace({
+  value,
+  highlight = 'normal',
+  size = 'md',
+}: {
+  value: number;
+  highlight?: 'normal' | 'crit' | 'miss' | 'doubles';
+  size?: 'sm' | 'md' | 'lg';
+}) {
+  const pips = PIP_POSITIONS[value] ?? PIP_POSITIONS[6];
+  const dims =
+    size === 'lg' ? 'w-14 h-14' : size === 'sm' ? 'w-9 h-9' : 'w-11 h-11';
+  const frameClass =
+    highlight === 'crit'
+      ? 'bg-gradient-to-br from-amber-300 via-amber-400 to-yellow-500 border-amber-200 shadow-lg shadow-amber-500/40'
+      : highlight === 'miss'
+      ? 'bg-gradient-to-br from-rose-700 via-red-800 to-rose-950 border-rose-400 shadow-lg shadow-rose-600/40'
+      : highlight === 'doubles'
+      ? 'bg-gradient-to-br from-sky-400 via-sky-500 to-indigo-600 border-sky-200 shadow-md shadow-sky-500/30'
+      : 'bg-gradient-to-br from-slate-100 via-slate-200 to-slate-300 border-white shadow-md shadow-black/50';
+  const pipFill =
+    highlight === 'miss'
+      ? '#fecdd3'
+      : highlight === 'doubles'
+      ? '#ffffff'
+      : '#090b10';
+
+  return (
+    <div
+      className={`${dims} rounded-xl border-2 ${frameClass} flex items-center justify-center shrink-0 select-none`}
+      aria-label={`Dado ${value}`}
+    >
+      <svg viewBox="0 0 100 100" className="w-full h-full">
+        {pips.map(([cx, cy], idx) => (
+          <circle key={idx} cx={cx} cy={cy} r={10} fill={pipFill} />
+        ))}
+      </svg>
+    </div>
+  );
+}
 
 export function DiceRoller({
   unitName,
@@ -59,6 +135,7 @@ export function DiceRoller({
   const [selectedSides, setSelectedSides] = useState<DieSides>(6);
   const [diceCount, setDiceCount] = useState<number>(2);
   const [diceModifier, setDiceModifier] = useState<number>(0);
+  const [lastPair, setLastPair] = useState<[number, number]>([6, 6]);
   const [history, setHistory] = useState<RollRecord[]>([]);
 
   const pushRoll = (entry: Omit<RollRecord, 'id'>) => {
@@ -69,6 +146,7 @@ export function DiceRoller({
   const rollAttack = () => {
     const d1 = rollDie(6);
     const d2 = rollDie(6);
+    setLastPair([d1, d2]);
     const sum = d1 + d2;
     const atk = typeof attackValue === 'number' ? attackValue : 10;
     const total = sum + atk;
@@ -77,37 +155,79 @@ export function DiceRoller({
       const critDmg =
         typeof damageValue === 'number' ? `${damageValue + 1} daño (+1 crítico)` : '+1 daño';
       pushRoll({
-        label: `Ataque 2d6${unitName ? ` (${unitName})` : ''}`,
+        label: `2d6 Ataque${unitName ? ` (${unitName})` : ''}`,
         dice: [d1, d2],
         sides: 6,
-        summary: `¡GOLPE CRÍTICO! (Doble 6) · Total ${total} · ${critDmg}`,
+        summary: `🔥 ¡CRITICAL HIT! (Doble 6) · Impacto automático · Total ${total} · ${critDmg}`,
         tone: 'crit',
+        critKind: 'critical_hit',
       });
       return;
     }
 
     if (d1 === 1 && d2 === 1) {
       pushRoll({
-        label: `Ataque 2d6${unitName ? ` (${unitName})` : ''}`,
+        label: `2d6 Ataque${unitName ? ` (${unitName})` : ''}`,
         dice: [d1, d2],
         sides: 6,
-        summary: `¡FALLO CRÍTICO! (Doble 1) · 1 daño inevitable al atacante`,
+        summary: `💀 ¡CRITICAL MISS! (Doble 1) · Fallo automático · 1 daño inevitable al atacante`,
         tone: 'fail',
+        critKind: 'critical_miss',
       });
       return;
     }
 
+    const isDoubles = d1 === d2;
     const hit = total >= targetDefense;
     pushRoll({
-      label: `Ataque (${atk} + ${sum}) vs Def ${targetDefense}`,
+      label: `2d6 Ataque (${atk} + ${sum}) vs Def ${targetDefense}`,
       dice: [d1, d2],
       sides: 6,
       summary: hit
-        ? `¡IMPACTO! Total ${total} ≥ ${targetDefense}${
+        ? `¡IMPACTO!${isDoubles ? ` (Dobles ${d1}-${d2})` : ''} · Total ${total} ≥ ${targetDefense}${
             typeof damageValue === 'number' ? ` (${damageValue} daño)` : ''
           }`
-        : `Falló · Total ${total} < ${targetDefense}`,
+        : `Falló${isDoubles ? ` (Dobles ${d1}-${d2})` : ''} · Total ${total} < ${targetDefense}`,
       tone: hit ? 'success' : 'fail',
+      critKind: isDoubles ? 'doubles' : null,
+    });
+  };
+
+  const rollPure2d6 = () => {
+    const d1 = rollDie(6);
+    const d2 = rollDie(6);
+    setLastPair([d1, d2]);
+    const sum = d1 + d2;
+    if (d1 === 6 && d2 === 6) {
+      pushRoll({
+        label: 'Tirada 2d6 HeroClix',
+        dice: [d1, d2],
+        sides: 6,
+        summary: '🔥 ¡CRITICAL HIT! (Doble 6 · Total 12) · Impacto automático +1 daño',
+        tone: 'crit',
+        critKind: 'critical_hit',
+      });
+      return;
+    }
+    if (d1 === 1 && d2 === 1) {
+      pushRoll({
+        label: 'Tirada 2d6 HeroClix',
+        dice: [d1, d2],
+        sides: 6,
+        summary: '💀 ¡CRITICAL MISS! (Doble 1 · Total 2) · Fallo automático + 1 daño inevitable',
+        tone: 'fail',
+        critKind: 'critical_miss',
+      });
+      return;
+    }
+    const isDoubles = d1 === d2;
+    pushRoll({
+      label: 'Tirada 2d6 HeroClix',
+      dice: [d1, d2],
+      sides: 6,
+      summary: `Total 2d6: ${sum}${isDoubles ? ` · DOBLES (${d1} y ${d2})` : ''}`,
+      tone: 'neutral',
+      critKind: isDoubles ? 'doubles' : null,
     });
   };
 
@@ -174,6 +294,9 @@ export function DiceRoller({
 
   const rollInitiative = () => {
     const res = rollMultiDice(6, 2, themeBonus);
+    setLastPair([res.rolls[0], res.rolls[1]]);
+    const isDoubleSix = res.rolls[0] === 6 && res.rolls[1] === 6;
+    const isDoubleOne = res.rolls[0] === 1 && res.rolls[1] === 1;
     pushRoll({
       label: themeBonus > 0 ? `Iniciativa 2d6 (+${themeBonus} Theme)` : 'Iniciativa 2d6',
       dice: res.rolls,
@@ -181,7 +304,8 @@ export function DiceRoller({
       summary: `Iniciativa total: ${res.total} (${res.rolls.join(' + ')}${
         themeBonus ? ` + ${themeBonus}` : ''
       })`,
-      tone: res.rawTotal === 12 ? 'crit' : 'neutral',
+      tone: isDoubleSix ? 'crit' : isDoubleOne ? 'fail' : 'neutral',
+      critKind: isDoubleSix ? 'critical_hit' : isDoubleOne ? 'critical_miss' : res.rolls[0] === res.rolls[1] ? 'doubles' : null,
     });
   };
 
@@ -197,31 +321,72 @@ export function DiceRoller({
     });
   };
 
-  const handlePolyRoll = (sides: DieSides = selectedSides, count: number = diceCount, mod: number = diceModifier) => {
+  const handlePolyRoll = (
+    sides: DieSides = selectedSides,
+    count: number = diceCount,
+    mod: number = diceModifier
+  ) => {
     const res = rollMultiDice(sides, count, mod);
     const modText = mod !== 0 ? (mod > 0 ? ` + ${mod}` : ` - ${Math.abs(mod)}`) : '';
+
+    if (sides === 6 && count === 2) {
+      setLastPair([res.rolls[0], res.rolls[1]]);
+      if (res.rolls[0] === 6 && res.rolls[1] === 6) {
+        pushRoll({
+          label: `2d6${modText}`,
+          dice: res.rolls,
+          sides: 6,
+          summary: `🔥 ¡CRITICAL HIT! (Doble 6) · Total: ${res.total}`,
+          tone: 'crit',
+          critKind: 'critical_hit',
+        });
+        return;
+      }
+      if (res.rolls[0] === 1 && res.rolls[1] === 1) {
+        pushRoll({
+          label: `2d6${modText}`,
+          dice: res.rolls,
+          sides: 6,
+          summary: `💀 ¡CRITICAL MISS! (Doble 1) · Total: ${res.total}`,
+          tone: 'fail',
+          critKind: 'critical_miss',
+        });
+        return;
+      }
+    }
+
     const isMax = count === 1 && res.rolls[0] === sides;
     const isMin = count === 1 && res.rolls[0] === 1;
+    const isDoubles2d6 = sides === 6 && count === 2 && res.rolls[0] === res.rolls[1];
     pushRoll({
       label: `${count}d${sides}${modText}`,
       dice: res.rolls,
       sides,
-      summary: `Total: ${res.total}${count > 1 || mod !== 0 ? ` (dados: ${res.rawTotal}${modText})` : ''}${
-        isMax ? ' · ¡MÁXIMO!' : isMin ? ' · ¡Pifia (1)!' : ''
-      }`,
+      summary: `Total: ${res.total}${
+        count > 1 || mod !== 0 ? ` (dados: ${res.rawTotal}${modText})` : ''
+      }${isDoubles2d6 ? ' · DOBLES' : isMax ? ' · ¡MÁXIMO!' : isMin ? ' · ¡Pifia (1)!' : ''}`,
       tone: isMax ? 'crit' : isMin ? 'fail' : 'neutral',
+      critKind: isDoubles2d6 ? 'doubles' : null,
     });
   };
 
   const latest = history[0];
+  const latestPairHighlight: 'normal' | 'crit' | 'miss' | 'doubles' =
+    latest?.critKind === 'critical_hit'
+      ? 'crit'
+      : latest?.critKind === 'critical_miss'
+      ? 'miss'
+      : latest?.critKind === 'doubles'
+      ? 'doubles'
+      : 'normal';
 
   return (
     <div className="bg-surface-900 border border-surface-700/80 rounded-2xl p-4 space-y-3.5">
       {/* Header + Mode Switch */}
       <div className="flex flex-wrap items-center justify-between gap-2">
-        <div className="flex items-center gap-2">
+        <div className="flex flex-wrap items-center gap-2">
           <h3 className="text-xs font-black uppercase tracking-wider text-sky-400 flex items-center gap-1.5">
-            <Dices className="w-4 h-4" /> Lanzador de Dados
+            <Dices className="w-4 h-4" /> Dados 2d6 HeroClix
           </h3>
           <div className="flex bg-surface-950 border border-surface-700 rounded-lg p-0.5 text-[11px] font-bold">
             <button
@@ -231,7 +396,7 @@ export function DiceRoller({
                 mode === 'heroclix' ? 'bg-sky-500 text-slate-950' : 'text-slate-400 hover:text-white'
               }`}
             >
-              HeroClix
+              HeroClix (2d6)
             </button>
             <button
               type="button"
@@ -277,17 +442,67 @@ export function DiceRoller({
         )}
       </div>
 
+      {/* Real 2d6 Visual Dice Tray (like tabletop HeroClix!) */}
+      {mode === 'heroclix' && (
+        <div
+          className={`p-3 rounded-xl border flex flex-wrap items-center justify-between gap-3 transition ${
+            latestPairHighlight === 'crit'
+              ? 'bg-amber-500/20 border-amber-400 ring-2 ring-amber-400/40'
+              : latestPairHighlight === 'miss'
+              ? 'bg-rose-950/70 border-rose-500 ring-2 ring-rose-500/40'
+              : 'bg-surface-950 border-surface-800'
+          }`}
+        >
+          <div className="flex items-center gap-2.5">
+            <HeroClixDieFace value={lastPair[0]} highlight={latestPairHighlight} size="md" />
+            <HeroClixDieFace value={lastPair[1]} highlight={latestPairHighlight} size="md" />
+            <div className="space-y-0.5">
+              <p className="text-[10px] font-bold uppercase text-slate-400">2 Dados de Mesa</p>
+              <p className="font-mono font-black text-lg text-white leading-none">
+                {lastPair[0]} + {lastPair[1]} = {lastPair[0] + lastPair[1]}
+              </p>
+              {lastPair[0] === 6 && lastPair[1] === 6 && (
+                <span className="inline-block text-[10px] font-black px-2 py-0.5 rounded bg-amber-400 text-slate-950 animate-pulse">
+                  🔥 CRITICAL HIT (DOBLE 6 · +1 DAÑO)
+                </span>
+              )}
+              {lastPair[0] === 1 && lastPair[1] === 1 && (
+                <span className="inline-block text-[10px] font-black px-2 py-0.5 rounded bg-rose-500 text-white animate-pulse">
+                  💀 CRITICAL MISS (DOBLE 1 · 1 DAÑO INEVITABLE)
+                </span>
+              )}
+              {lastPair[0] === lastPair[1] && lastPair[0] !== 6 && lastPair[0] !== 1 && (
+                <span className="inline-block text-[10px] font-black px-2 py-0.5 rounded bg-sky-500/25 text-sky-200 border border-sky-400/50">
+                  DOBLES ({lastPair[0]}-{lastPair[1]})
+                </span>
+              )}
+            </div>
+          </div>
+
+          <div className="flex flex-wrap gap-1.5">
+            <button
+              type="button"
+              onClick={rollAttack}
+              className="py-2 px-3 rounded-xl bg-sky-500 hover:bg-sky-400 text-slate-950 font-black text-xs flex items-center gap-1.5 transition shadow-lg shadow-sky-500/20"
+            >
+              <Swords className="w-4 h-4" />
+              Atacar 2d6 ({typeof attackValue === 'number' ? `+${attackValue}` : '+10'})
+            </button>
+            <button
+              type="button"
+              onClick={rollPure2d6}
+              className="py-2 px-3 rounded-xl bg-surface-800 hover:bg-surface-700 border border-surface-600 text-white font-black text-xs flex items-center gap-1.5 transition"
+              title="Lanzar los 2 dados d6 libres (detecta Critical Hit 6-6 y Critical Miss 1-1)"
+            >
+              <Dices className="w-4 h-4 text-sky-400" />
+              Tirar 2d6
+            </button>
+          </div>
+        </div>
+      )}
+
       {mode === 'heroclix' ? (
         <div className="grid grid-cols-2 sm:grid-cols-3 gap-2">
-          <button
-            type="button"
-            onClick={rollAttack}
-            className="col-span-2 sm:col-span-1 py-2.5 px-3 rounded-xl bg-sky-500 hover:bg-sky-400 text-slate-950 font-black text-xs flex items-center justify-center gap-1.5 transition shadow-lg shadow-sky-500/15"
-          >
-            <Swords className="w-4 h-4" />
-            Atacar 2d6 ({typeof attackValue === 'number' ? `+${attackValue}` : '+10'})
-          </button>
-
           <button
             type="button"
             onClick={() => rollCheck56('Super Senses / Impervious / Shape Change')}
@@ -331,9 +546,9 @@ export function DiceRoller({
           <button
             type="button"
             onClick={rollInitiative}
-            className="col-span-2 sm:col-span-3 py-1.5 px-3 rounded-xl bg-indigo-500/15 hover:bg-indigo-500/25 border border-indigo-500/40 text-indigo-200 font-bold text-xs flex items-center justify-center gap-1.5 transition"
+            className="py-2 px-2.5 rounded-xl bg-indigo-500/15 hover:bg-indigo-500/25 border border-indigo-500/40 text-indigo-200 font-bold text-xs flex items-center justify-center gap-1.5 transition"
           >
-            <Trophy className="w-3.5 h-3.5" /> Tirada de Iniciativa (2d6{themeBonus > 0 ? ` + ${themeBonus} Theme` : ''})
+            <Trophy className="w-3.5 h-3.5" /> Iniciativa 2d6{themeBonus > 0 ? ` +${themeBonus}` : ''}
           </button>
         </div>
       ) : (
@@ -430,6 +645,13 @@ export function DiceRoller({
 
           {/* Quick 1-Tap Polyhedral Rolls + Coin */}
           <div className="flex flex-wrap gap-1.5">
+            <button
+              type="button"
+              onClick={() => handlePolyRoll(6, 2, 0)}
+              className="px-2.5 py-1 rounded-lg bg-sky-500/20 hover:bg-sky-500/35 border border-sky-400/50 text-[11px] font-mono font-black text-sky-200 transition"
+            >
+              2d6
+            </button>
             {([6, 8, 10, 12, 20, 100] as DieSides[]).map((s) => (
               <button
                 key={`q-${s}`}
@@ -456,11 +678,11 @@ export function DiceRoller({
         <div
           className={`p-3 rounded-xl border flex flex-wrap items-center justify-between gap-2 ${
             latest.tone === 'crit'
-              ? 'bg-amber-500/15 border-amber-400/60 text-amber-200'
+              ? 'bg-amber-500/20 border-amber-400 text-amber-100'
               : latest.tone === 'success'
               ? 'bg-emerald-500/15 border-emerald-500/50 text-emerald-200'
               : latest.tone === 'fail'
-              ? 'bg-rose-950/50 border-rose-700/60 text-rose-200'
+              ? 'bg-rose-950/60 border-rose-500/70 text-rose-200'
               : 'bg-surface-950 border-surface-700 text-slate-200'
           }`}
         >
@@ -484,24 +706,41 @@ export function DiceRoller({
           )}
           {latest.dice.length > 0 && (
             <div className="flex flex-wrap items-center gap-1.5">
-              {latest.dice.map((val, i) => {
-                const isMax = val === latest.sides;
-                const isOne = val === 1;
-                return (
-                  <span
-                    key={i}
-                    className={`min-w-[2.25rem] h-9 px-1.5 rounded-lg bg-surface-950 border-2 font-mono font-black text-base flex items-center justify-center shadow ${
-                      isMax
-                        ? 'border-amber-400 text-amber-300'
-                        : isOne
-                        ? 'border-rose-500 text-rose-300'
-                        : 'border-white/30 text-white'
-                    }`}
-                  >
-                    {val}
-                  </span>
-                );
-              })}
+              {latest.sides === 6
+                ? latest.dice.map((val, i) => (
+                    <HeroClixDieFace
+                      key={i}
+                      value={val}
+                      size="sm"
+                      highlight={
+                        latest.critKind === 'critical_hit'
+                          ? 'crit'
+                          : latest.critKind === 'critical_miss'
+                          ? 'miss'
+                          : latest.critKind === 'doubles'
+                          ? 'doubles'
+                          : 'normal'
+                      }
+                    />
+                  ))
+                : latest.dice.map((val, i) => {
+                    const isMax = val === latest.sides;
+                    const isOne = val === 1;
+                    return (
+                      <span
+                        key={i}
+                        className={`min-w-[2.25rem] h-9 px-1.5 rounded-lg bg-surface-950 border-2 font-mono font-black text-base flex items-center justify-center shadow ${
+                          isMax
+                            ? 'border-amber-400 text-amber-300'
+                            : isOne
+                            ? 'border-rose-500 text-rose-300'
+                            : 'border-white/30 text-white'
+                        }`}
+                      >
+                        {val}
+                      </span>
+                    );
+                  })}
             </div>
           )}
         </div>

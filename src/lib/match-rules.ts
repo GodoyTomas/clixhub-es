@@ -417,8 +417,8 @@ export function getAvailableUnitActions(
     actions.push({
       id: 'outwit',
       kind: 'FREE',
-      label: 'Anular (Outwit)',
-      description: 'FREE: Elige un rival en 6 casillas y LOF para anular un poder hasta tu próximo turno.',
+      label: 'Anular (Outwit · Rango mín. 4)',
+      description: 'FREE (Rango mínimo 4): Elige un rival en alcance y LOF para anular un poder hasta tu próximo turno.',
       costsActionToken: false,
       canExecute: !used,
       disabledReason: used ? 'Ya usado este turno' : undefined,
@@ -432,8 +432,8 @@ export function getAvailableUnitActions(
     actions.push({
       id: 'perplex',
       kind: 'FREE',
-      label: 'Perplejidad (Perplex)',
-      description: 'FREE: Modifica +1 o -1 un valor de combate (excepto daño) de un personaje en 6 casillas.',
+      label: 'Perplejidad (Perplex · Rango mín. 4)',
+      description: 'FREE (Rango mínimo 4): Modifica +1 o -1 un valor de combate (Daño solo +1) en alcance y LOF.',
       costsActionToken: false,
       canExecute: !used,
       disabledReason: used ? 'Ya usado este turno' : undefined,
@@ -602,8 +602,8 @@ export function getAvailableUnitActions(
     actions.push({
       id: 'pulse_wave',
       kind: 'RANGE',
-      label: `Onda de Pulso (Pulse Wave · Rango ${Math.ceil(Math.max(4, stats.range) / 2)})`,
-      description: 'RANGE: Ignora poderes de los objetivos en medio rango (mín. 4). Inflige 1 penetrante (o impreso si es 1 objetivo).',
+      label: 'Onda de Pulso (Pulse Wave · Rango fijo 4)',
+      description: 'RANGE (Rango fijo 4): Ignora poderes de los demás en alcance. Inflige 1 de daño a cada objetivo (o impreso si es 1 solo).',
       costsActionToken: true,
       canExecute: canTakeCosted,
       disabledReason: !canTakeCosted ? exhaustedReason : undefined,
@@ -619,7 +619,7 @@ export function getAvailableUnitActions(
       id: 'quake',
       kind: 'CLOSE',
       label: 'Terremoto (Quake)',
-      description: 'CLOSE: Ataca a todos los rivales adyacentes; los golpeados reciben 2 de daño y Knockback 2.',
+      description: 'CLOSE: Ataca a todos los rivales adyacentes (2 daño + Knockback) y destruye todo el terreno destructible adyacente.',
       costsActionToken: true,
       canExecute: canTakeCosted,
       disabledReason: !canTakeCosted ? exhaustedReason : undefined,
@@ -663,8 +663,8 @@ export function getAvailableUnitActions(
     actions.push({
       id: 'telekinesis',
       kind: 'POWER',
-      label: 'Telequinesis (TK · 6 cas.)',
-      description: 'POWER: Coloca un aliado u objeto hasta a 6 casillas dentro de línea de visión.',
+      label: 'Telequinesis (TK · Rango mín. 4)',
+      description: 'POWER (Rango mínimo 4): Coloca un aliado u objeto en alcance y línea de visión en otra casilla en rango.',
       costsActionToken: true,
       canExecute: canTakeCosted,
       disabledReason: !canTakeCosted ? exhaustedReason : undefined,
@@ -677,8 +677,8 @@ export function getAvailableUnitActions(
     actions.push({
       id: 'force_blast',
       kind: 'POWER',
-      label: 'Explosión de Fuerza (Force Blast)',
-      description: 'POWER: Empuja (Knockback) 1d6 casillas a un rival adyacente.',
+      label: 'Onda de Fuerza (Force Blast · Rango mín. 4)',
+      description: 'POWER (Rango mínimo 4): Empuja (Knockback) 1d6 casillas a un rival en alcance y LOF.',
       costsActionToken: true,
       canExecute: canTakeCosted,
       disabledReason: !canTakeCosted ? exhaustedReason : undefined,
@@ -734,14 +734,15 @@ export function getAvailableUnitActions(
   }
 
   if (active.attack === 'smoke_cloud') {
+    const used = usedFree.has('smoke_cloud');
     actions.push({
       id: 'smoke_cloud',
-      kind: 'POWER',
-      label: 'Nube de Humo (Smoke Cloud)',
-      description: 'POWER: Coloca marcadores de terreno difícil (-1 ATQ a rivales dentro).',
-      costsActionToken: true,
-      canExecute: canTakeCosted,
-      disabledReason: !canTakeCosted ? exhaustedReason : undefined,
+      kind: 'FREE',
+      label: 'Nube de Humo (Smoke Cloud · Rango mín. 4)',
+      description: 'FREE (Rango mínimo 4): Coloca hasta 6 marcadores de terreno difícil (-1 ATQ a rivales dentro).',
+      costsActionToken: false,
+      canExecute: !used,
+      disabledReason: used ? 'Ya usado este turno' : undefined,
       requiresTarget: 'none',
       powerId: 'smoke_cloud',
     });
