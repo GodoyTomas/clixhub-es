@@ -81,6 +81,7 @@ export interface UnitSpecialPower {
   name_es?: string;
   description_en: string;
   description_es?: string;
+  powers?: string[];
 }
 
 export interface ImprovedAbility {
@@ -132,6 +133,9 @@ export interface Unit {
   associated_bystanders?: Unit[];
   associated_unit_ids?: string[];
   associated_cards?: Unit[];
+  is_team_up_card?: boolean;
+  is_legacy_card?: boolean;
+  team_up_cards?: Array<{ id: string; unit_code: string; name: string; image_url: string }>;
   dial: DialClick[];
   dial_length?: number;
   powers_summary?: string[];
@@ -180,6 +184,8 @@ export interface TeamMember {
   keywords: string[];
   teamAbilities: string[];
   formats?: FormatLegality[];
+  isTeamUpCard?: boolean;
+  isLegacyCard?: boolean;
 }
 
 export interface EquipmentModeOption {
@@ -196,6 +202,7 @@ export interface EquipmentActionEffect {
   kind: 'FREE' | 'POWER';
   label: string;
   description: string;
+  attackKind?: 'close' | 'range';
   dealsDamage?: number;
   penetrating?: boolean;
 }
@@ -332,6 +339,10 @@ export interface InheritedAbility {
 export interface SpecialCounter {
   name: string;
   count: number;
+  passiveStatBonus?: Partial<MatchStatModifiers>;
+  scalesWithCount?: boolean;
+  spendablePlusAll?: boolean;
+  preventsFirstKO?: boolean;
 }
 
 export interface TimedUnitEffect {
@@ -381,6 +392,9 @@ export interface MatchUnitState {
   isGenerated?: boolean;
   isBystander?: boolean;
   generatedBy?: string;
+  keywords?: string[];
+  isTeamUpCard?: boolean;
+  isLegacyCard?: boolean;
   modifiers?: MatchStatModifiers;
   outwittedSlots?: PowerSlot[];
   timedEffects?: TimedUnitEffect[];
@@ -423,8 +437,41 @@ export interface MatchPlayerState {
   teamEquipment?: TeamEquipment[];
 }
 
+export type TerrainMarkerKind = 'barrier' | 'smoke' | 'water' | 'debris' | 'hindering';
+
+export interface TerrainMarker {
+  id: string;
+  kind: TerrainMarkerKind;
+  label: string;
+  count: number;
+  ownerPlayerId: 'p1' | 'p2';
+  /** If set, marker auto-clears at the start of that player's next turn (Barrier & Smoke Cloud per PAC 2026!) */
+  expiresOnPlayerId?: 'p1' | 'p2';
+  note?: string;
+}
+
+export interface MatchHistoryRecord {
+  id: string;
+  dateIso: string;
+  p1Name: string;
+  p1TeamName: string;
+  p1VP: number;
+  p2Name: string;
+  p2TeamName: string;
+  p2VP: number;
+  pointLimit: number;
+  turnsPlayed: number;
+  winnerLabel: string;
+  mvpName?: string;
+  mvpReason?: string;
+  critHits: number;
+  critMisses: number;
+  totalKOs: number;
+}
+
 export interface MatchSession {
   version?: 3;
+  sessionId?: string;
   teamName: string;
   pointLimit?: number;
   turnNumber: number;
@@ -433,6 +480,7 @@ export interface MatchSession {
   actionsUsedThisTurn?: number;
   players?: [MatchPlayerState, MatchPlayerState];
   mapObjects?: MapObject[];
+  terrainMarkers?: TerrainMarker[];
   log?: MatchLogEntry[];
   finished?: boolean;
   winnerSummary?: string;

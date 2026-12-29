@@ -26,6 +26,7 @@ import {
 } from '@/lib/catalog-client';
 import { buildFigureFallbackDataUri } from '@/lib/hcunits-normalize';
 import { getUnitSizeProfile } from '@/lib/size-rules';
+import { getRarityVisualStyle, getTeamAbilityBadge } from '@/lib/visual-badges';
 import {
   Expansion,
   FormatLegality,
@@ -715,11 +716,12 @@ export function UnitExplorer({ initialUnits, expansions, syncStatus }: UnitExplo
             {visibleUnits.map((unit) => {
               const firstClick = unit.dial[0];
               const photoSrc = customPhotos[unit.id] || unit.image_url;
+              const rarityVis = getRarityVisualStyle(unit.rarity, unit.rarity === 'Prime');
 
               return (
                 <article
                   key={unit.id}
-                  className="group bg-surface-900 border border-surface-700/80 hover:border-sky-500/60 rounded-2xl overflow-hidden flex flex-col transition shadow-lg shadow-black/25"
+                  className={`group bg-surface-900 border-2 ${rarityVis.cardBorder} ${rarityVis.cardGlow} hover:border-sky-400 rounded-2xl overflow-hidden flex flex-col transition shadow-lg shadow-black/25`}
                 >
                   <Link
                     href={`/unit?id=${encodeURIComponent(unit.id)}`}
@@ -742,11 +744,9 @@ export function UnitExplorer({ initialUnits, expansions, syncStatus }: UnitExplo
                       className="relative z-10 max-h-48 w-auto object-contain drop-shadow-[0_12px_18px_rgba(0,0,0,0.8)] transition duration-300 group-hover:scale-110"
                     />
                     <span
-                      className={`absolute top-2.5 left-2.5 z-20 text-[10px] font-bold px-2 py-0.5 rounded-md ${
-                        RARITY_STYLES[unit.rarity]
-                      }`}
+                      className={`absolute top-2.5 left-2.5 z-20 text-[10px] font-black px-2 py-0.5 rounded-md border ${rarityVis.badgeClass}`}
                     >
-                      {unit.rarity}
+                      {rarityVis.label}
                     </span>
                     <span className="absolute top-2.5 right-2.5 z-20 text-[11px] font-mono font-bold px-2 py-0.5 rounded-md bg-surface-950/90 border border-surface-700 text-sky-300">
                       {unit.point_values.join(' / ')} pts
@@ -772,6 +772,22 @@ export function UnitExplorer({ initialUnits, expansions, syncStatus }: UnitExplo
                       </Link>
                       {unit.real_name && (
                         <p className="text-xs text-slate-400 truncate">{unit.real_name}</p>
+                      )}
+                      {(unit.team_abilities ?? []).length > 0 && (
+                        <div className="flex flex-wrap gap-1 mt-1">
+                          {unit.team_abilities.slice(0, 2).map((ta) => {
+                            const info = getTeamAbilityBadge(ta);
+                            return (
+                              <span
+                                key={`ta-${unit.id}-${ta}`}
+                                title={info.shortRule}
+                                className={`inline-flex items-center gap-0.5 px-1.5 py-0.2 rounded-full border text-[9px] font-bold ${info.pillClass}`}
+                              >
+                                {info.icon} {info.label}
+                              </span>
+                            );
+                          })}
+                        </div>
                       )}
                     </div>
 

@@ -15,9 +15,11 @@ import {
   Loader2,
   Play,
   Plus,
+  QrCode,
   RefreshCw,
   Search,
   Share2,
+  ShieldCheck,
   Sparkles,
   Trash2,
   Upload,
@@ -41,9 +43,11 @@ import {
 } from '@/lib/equipment-effects';
 import { PAC_BY_ID } from '@/data/pac-powers';
 import { decodeSharedTeam, encodeSharedTeam } from '@/lib/team-share';
+import { FORMAT_META, validateTeamFormat } from '@/lib/format-validator';
 import { FormatLegality, PowerSlot, Unit } from '@/types/heroclix';
 import { getReadableSpanishText } from '@/lib/translator';
 import { FigureThumbnail } from './FigureThumbnail';
+import { TeamQrModal } from './TeamQrModal';
 
 interface TeamBuilderProps {
   units: Unit[];
@@ -73,6 +77,7 @@ export function TeamBuilder({ units }: TeamBuilderProps) {
     showToast,
     customPhotos,
     customUnits,
+    offlineUnitCache,
     ownedUnitIds,
     cacheTeamUnitsOffline,
     isTeamCachedOffline,
@@ -88,6 +93,11 @@ export function TeamBuilder({ units }: TeamBuilderProps) {
   const [pickerQuery, setPickerQuery] = useState('');
   const [pickerOnlyOwned, setPickerOnlyOwned] = useState(false);
   const [pickerOnlyCustom, setPickerOnlyCustom] = useState(false);
+  const [pickerOnlyTeamUp, setPickerOnlyTeamUp] = useState(false);
+  const [pickerOnlyLegacy, setPickerOnlyLegacy] = useState(false);
+  const [teamUpCatalog, setTeamUpCatalog] = useState<Unit[] | null>(null);
+  const [legacyCatalog, setLegacyCatalog] = useState<Unit[] | null>(null);
+  const [loadingSpecialCatalog, setLoadingSpecialCatalog] = useState(false);
   const [motBatmans, setMotBatmans] = useState<Unit[] | null>(null);
   const [loadingMotBatmans, setLoadingMotBatmans] = useState(false);
   const [equipmentCatalog, setEquipmentCatalog] = useState<Unit[]>([]);
@@ -107,6 +117,7 @@ export function TeamBuilder({ units }: TeamBuilderProps) {
   const [suggestLoading, setSuggestLoading] = useState(false);
   const [suggestedUnits, setSuggestedUnits] = useState<Unit[] | null>(null);
   const [cachingOffline, setCachingOffline] = useState(false);
+  const [qrModalMode, setQrModalMode] = useState<'share' | 'import' | null>(null);
   const importedRef = useRef(false);
 
   useEffect(() => {
@@ -134,6 +145,29 @@ export function TeamBuilder({ units }: TeamBuilderProps) {
     }
     router.replace('/teams');
   }, [hydrated, importTeam, router, showToast]);
+
+  useEffect(() => {
+    if (!pickerOnlyTeamUp && !pickerOnlyLegacy) return;
+    if (pickerOnlyTeamUp && teamUpCatalog !== null && !pickerOnlyLegacy) return;
+    if (pickerOnlyLegacy && legacyCatalog !== null && !pickerOnlyTeamUp) return;
+    if (teamUpCatalog !== null && legacyCatalog !== null) return;
+    let cancelled = false;
+    setLoadingSpecialCatalog(true);
+    clientSearchGlobalUnits({})
+      .then((d) => {
+        if (!cancelled && Array.isArray(d.units)) {
+          setTeamUpCatalog(d.units.filter((u) => Boolean(u.is_team_up_card)));
+          setLegacyCatalog(d.units.filter((u) => Boolean(u.is_legacy_card)));
+        }
+      })
+      .catch(() => {})
+      .finally(() => {
+        if (!cancelled) setLoadingSpecialCatalog(false);
+      });
+    return () => {
+      cancelled = true;
+    };
+  }, [pickerOnlyTeamUp, pickerOnlyLegacy, teamUpCatalog, legacyCatalog]);
 
   useEffect(() => {
     const trimmed = pickerQuery.trim();
@@ -282,9 +316,9 @@ export function TeamBuilder({ units }: TeamBuilderProps) {
 
   const remainingPoints = activeTeam ? Math.max(0, activeTeam.pointLimit - totalPoints) : 0;
 
-  // Calculate Theme Team (shared keywords across all members) & TTPC
-  const { sharedKeywords, ttpcUses } = useMemo(() => {
-    if (!activeTeam) return { sharedKeywords: [] as string[], ttpcUses: 0 };
+  // Calculate Theme Team (shared keywords across all members)
+  const { sharedKeywords } = useMemo(() => {
+    if (!activeTeam) return { sharedKeywords: [] as string[] };
     return calculateThemeTeam(activeTeam.members, activeTeam.pointLimit);
   }, [activeTeam]);
 
@@ -353,7 +387,11 @@ export function TeamBuilder({ units }: TeamBuilderProps) {
       return motBatmans;
     }
     const baseSource =
-      suggestMode && suggestedUnits
+      pickerOnlyLegacy && legacyCatalog && !pickerQuery.trim()
+        ? legacyCatalog
+        : pickerOnlyTeamUp && teamUpCatalog && !pickerQuery.trim()
+        ? teamUpCatalog
+        : suggestMode && suggestedUnits
         ? suggestedUnits
         : pickerRemoteUnits ?? liveFeaturedUnits;
     const seen = new Set(customUnits.map((u) => u.id));
@@ -363,6 +401,8 @@ export function TeamBuilder({ units }: TeamBuilderProps) {
     const q = pickerQuery.trim().toLowerCase();
     return source.filter((u) => {
       if (pickerOnlyCustom && !u.is_custom) return false;
+      if (pickerOnlyTeamUp && !u.is_team_up_card) return false;
+      if (pickerOnlyLegacy && !u.is_legacy_card) return false;
       if (pickerOnlyOwned && !ownedSet.has(u.id)) return false;
       if (suggestMode && remainingPoints > 0 && pickerMode === 'main') {
         if (!u.point_values.some((p) => p <= remainingPoints)) return false;
@@ -371,7 +411,7 @@ export function TeamBuilder({ units }: TeamBuilderProps) {
         }
       }
       if (activeTeam && pickerMode === 'main' && !u.formats.includes(activeTeam.format)) {
-        if (!q && !u.is_custom) return false;
+        if (!q && !u.is_custom && !pickerOnlyTeamUp && !pickerOnlyLegacy) return false;
       }
       if (!q) return true;
       const nameLower = u.name.toLowerCase();
@@ -386,6 +426,8 @@ export function TeamBuilder({ units }: TeamBuilderProps) {
     motBatmans,
     liveFeaturedUnits,
     pickerRemoteUnits,
+    teamUpCatalog,
+    legacyCatalog,
     suggestedUnits,
     customUnits,
     suggestMode,
@@ -394,6 +436,8 @@ export function TeamBuilder({ units }: TeamBuilderProps) {
     pickerQuery,
     pickerOnlyOwned,
     pickerOnlyCustom,
+    pickerOnlyTeamUp,
+    pickerOnlyLegacy,
     ownedSet,
     activeTeam,
   ]);
@@ -409,7 +453,7 @@ export function TeamBuilder({ units }: TeamBuilderProps) {
     const lines = [
       `🛡️ Equipo: ${activeTeam.name} (${totalPoints}/${activeTeam.pointLimit} pts · ${activeTeam.format})`,
       sharedKeywords.length > 0
-        ? `✨ Theme Team: ${sharedKeywords.join(', ')} (+${activeTeam.members.length} iniciativa · ${ttpcUses} TTPC)`
+        ? `✨ Theme Team: ${sharedKeywords.join(', ')} (+3 iniciativa 2d6)`
         : 'Sin Theme Team',
       '---',
       ...activeTeam.members.map(
@@ -475,6 +519,25 @@ export function TeamBuilder({ units }: TeamBuilderProps) {
   const pct = activeTeam ? Math.min(100, (totalPoints / Math.max(1, activeTeam.pointLimit)) * 100) : 0;
   const teamOfflineReady = activeTeam ? isTeamCachedOffline(activeTeam) : false;
 
+  const tournamentValidation = useMemo(() => {
+    if (!activeTeam) return null;
+    const map = new Map<string, Unit>();
+    for (const u of liveFeaturedUnits) map.set(u.id, u);
+    for (const u of customUnits) map.set(u.id, u);
+    for (const u of Object.values(offlineUnitCache)) map.set(u.id, u);
+    if (pickerRemoteUnits) {
+      for (const u of pickerRemoteUnits) map.set(u.id, u);
+    }
+    return validateTeamFormat({
+      members: activeTeam.members,
+      sideline: activeTeam.sideline ?? [],
+      equipment: activeTeam.equipment ?? [],
+      pointLimit: activeTeam.pointLimit,
+      format: activeTeam.format,
+      unitMap: map,
+    });
+  }, [activeTeam, liveFeaturedUnits, customUnits, offlineUnitCache, pickerRemoteUnits]);
+
   return (
     <div className="space-y-6">
       {/* Header + Create New Team */}
@@ -494,6 +557,14 @@ export function TeamBuilder({ units }: TeamBuilderProps) {
             <span className="inline-flex items-center gap-1.5 px-2.5 py-1.5 rounded-xl bg-emerald-500/10 border border-emerald-500/40 text-emerald-300 font-bold">
               <HardDrive className="w-3.5 h-3.5" /> Guardado automático ({teams.length} equipo{teams.length === 1 ? '' : 's'})
             </span>
+            <button
+              type="button"
+              onClick={() => setQrModalMode('import')}
+              className="inline-flex items-center gap-1 px-2.5 py-1.5 rounded-xl bg-sky-500/15 hover:bg-sky-500/30 border border-sky-400/50 text-sky-200 font-bold"
+              title="Escanear código QR o pegar código de equipo de un amigo"
+            >
+              <QrCode className="w-3.5 h-3.5 text-sky-300" /> Importar QR
+            </button>
             <button
               type="button"
               onClick={handleDownloadBackup}
@@ -642,6 +713,15 @@ export function TeamBuilder({ units }: TeamBuilderProps) {
               <div className="flex items-center gap-1.5">
                 <button
                   type="button"
+                  onClick={() => setQrModalMode('share')}
+                  disabled={activeTeam.members.length === 0}
+                  className="px-2.5 py-2 rounded-xl bg-sky-500/20 hover:bg-sky-500/35 disabled:opacity-40 border border-sky-400/60 text-sky-200 text-xs font-black flex items-center gap-1"
+                  title="Generar Código QR offline para compartir con tu rival"
+                >
+                  <QrCode className="w-4 h-4" /> QR
+                </button>
+                <button
+                  type="button"
                   onClick={handleShareLink}
                   disabled={activeTeam.members.length === 0}
                   className="p-2 rounded-xl bg-indigo-600/20 hover:bg-indigo-600/35 disabled:opacity-40 border border-indigo-500/40 text-indigo-300"
@@ -698,6 +778,60 @@ export function TeamBuilder({ units }: TeamBuilderProps) {
                 />
               </div>
 
+              {/* Official HeroClix 2026-2027 Tournament Format Validator */}
+              {tournamentValidation && (
+                <div
+                  className={`p-2.5 rounded-xl border text-xs space-y-1.5 ${
+                    tournamentValidation.isLegal
+                      ? 'bg-emerald-950/35 border-emerald-500/45 text-emerald-200'
+                      : tournamentValidation.errors.length > 0
+                      ? 'bg-rose-950/35 border-rose-500/50 text-rose-200'
+                      : 'bg-amber-950/30 border-amber-500/40 text-amber-200'
+                  }`}
+                >
+                  <div className="flex flex-wrap items-center justify-between gap-2">
+                    <span className="font-black flex items-center gap-1.5">
+                      <ShieldCheck className="w-4 h-4 shrink-0" />
+                      {tournamentValidation.isLegal
+                        ? `✅ LEGAL EN ${FORMAT_META[tournamentValidation.format].label.toUpperCase()}`
+                        : tournamentValidation.errors.length > 0
+                        ? `❌ ${tournamentValidation.errors.length} error(es) de legalidad (${FORMAT_META[tournamentValidation.format].badge})`
+                        : `⚠️ Revisar formato ${FORMAT_META[tournamentValidation.format].badge}`}
+                    </span>
+                    <span className="text-[10px] font-mono text-slate-300">
+                      Primes: {tournamentValidation.stats.primeCount}/1 · Sideline:{' '}
+                      {tournamentValidation.stats.sidelineCount}/
+                      {tournamentValidation.stats.maxSidelineAllowed}
+                      {tournamentValidation.stats.teamUpCount > 0
+                        ? ` · 🤝 Team-Up: ${tournamentValidation.stats.teamUpCount}`
+                        : ''}
+                      {tournamentValidation.stats.legacyCount > 0
+                        ? ` · 🏛️ Legacy: ${tournamentValidation.stats.legacyCount}`
+                        : ''}
+                    </span>
+                  </div>
+                  <p className="text-[10px] text-slate-300/90">
+                    {FORMAT_META[tournamentValidation.format].summary}
+                  </p>
+                  {tournamentValidation.errors.map((err) => (
+                    <div
+                      key={err.id}
+                      className="text-[11px] bg-rose-950/60 border border-rose-500/40 rounded-lg px-2 py-1 text-rose-100"
+                    >
+                      <strong>• {err.title}:</strong> {err.detail}
+                    </div>
+                  ))}
+                  {tournamentValidation.warnings.map((warn) => (
+                    <div
+                      key={warn.id}
+                      className="text-[11px] bg-amber-950/50 border border-amber-500/40 rounded-lg px-2 py-1 text-amber-100"
+                    >
+                      <strong>⚠️ {warn.title}:</strong> {warn.detail}
+                    </div>
+                  ))}
+                </div>
+              )}
+
               <div className="pt-1 flex flex-wrap items-center justify-between gap-2">
                 {sharedKeywords.length > 0 ? (
                   <div className="flex flex-wrap items-center gap-1.5 text-xs text-emerald-300">
@@ -708,12 +842,9 @@ export function TeamBuilder({ units }: TeamBuilderProps) {
                         key={kw}
                         className="px-2 py-0.5 rounded-md bg-emerald-500/20 border border-emerald-500/40 font-bold"
                       >
-                        {kw} (+{activeTeam.members.length} init)
+                        {kw} (+3 init 2d6)
                       </span>
                     ))}
-                    <span className="px-2 py-0.5 rounded-md bg-sky-500/15 border border-sky-500/40 text-sky-300 font-bold">
-                      {ttpcUses} TTPC
-                    </span>
                   </div>
                 ) : (
                   <span className="text-xs text-slate-400 flex items-center gap-1.5">
@@ -758,9 +889,19 @@ export function TeamBuilder({ units }: TeamBuilderProps) {
                     <div className="flex-1 min-w-0">
                       <Link
                         href={`/unit?id=${encodeURIComponent(m.unitId)}`}
-                        className="font-bold text-sm text-white hover:text-sky-300 truncate block"
+                        className="font-bold text-sm text-white hover:text-sky-300 flex items-center gap-1.5 min-w-0"
                       >
-                        {m.name}
+                        <span className="truncate">{m.name}</span>
+                        {m.isTeamUpCard && (
+                          <span className="px-1.5 py-0.5 rounded bg-sky-500/25 border border-sky-400/70 text-sky-200 text-[9px] font-black shrink-0">
+                            🤝 TEAM-UP
+                          </span>
+                        )}
+                        {m.isLegacyCard && (
+                          <span className="px-1.5 py-0.5 rounded bg-amber-500/25 border border-amber-400/70 text-amber-200 text-[9px] font-black shrink-0">
+                            🏛️ LEGACY
+                          </span>
+                        )}
                       </Link>
                       <p className="text-[11px] text-slate-400 truncate">
                         {m.unitCode} · Clic inicial {m.startingClick} ·{' '}
@@ -1186,6 +1327,46 @@ export function TeamBuilder({ units }: TeamBuilderProps) {
                         🦇 Batmans MOT
                       </button>
                     )}
+                    {pickerMode === 'main' && (
+                      <>
+                        <button
+                          type="button"
+                          onClick={() => {
+                            setPickerOnlyTeamUp((v) => !v);
+                            setPickerOnlyLegacy(false);
+                          }}
+                          className={`inline-flex items-center gap-1 px-2 py-1 rounded-lg border text-[11px] font-bold transition ${
+                            pickerOnlyTeamUp
+                              ? 'bg-sky-500/25 border-sky-400 text-sky-200'
+                              : 'bg-surface-950 border-surface-700 text-slate-400 hover:text-white'
+                          }`}
+                          title="Filtrar Cartas Team-Up (Cartas Alternativas oficiales · Regla: sin nombres repetidos en fuerza inicial)"
+                        >
+                          {loadingSpecialCatalog && pickerOnlyTeamUp && (
+                            <Loader2 className="w-3 h-3 animate-spin" />
+                          )}
+                          🤝 Team-Up
+                        </button>
+                        <button
+                          type="button"
+                          onClick={() => {
+                            setPickerOnlyLegacy((v) => !v);
+                            setPickerOnlyTeamUp(false);
+                          }}
+                          className={`inline-flex items-center gap-1 px-2 py-1 rounded-lg border text-[11px] font-bold transition ${
+                            pickerOnlyLegacy
+                              ? 'bg-amber-500/25 border-amber-400 text-amber-200'
+                              : 'bg-surface-950 border-surface-700 text-slate-400 hover:text-white'
+                          }`}
+                          title="Filtrar Legacy Cards (actualizan miniaturas clásicas a reglas Modern Age · no legales en Pulp)"
+                        >
+                          {loadingSpecialCatalog && pickerOnlyLegacy && (
+                            <Loader2 className="w-3 h-3 animate-spin" />
+                          )}
+                          🏛️ Legacy
+                        </button>
+                      </>
+                    )}
                     <button
                       type="button"
                       onClick={() => setPickerOnlyCustom((v) => !v)}
@@ -1282,9 +1463,19 @@ export function TeamBuilder({ units }: TeamBuilderProps) {
                           <div className="min-w-0">
                             <Link
                               href={`/unit?id=${encodeURIComponent(u.id)}`}
-                              className="font-bold text-sm text-white hover:text-sky-300 truncate block"
+                              className="font-bold text-sm text-white hover:text-sky-300 flex items-center gap-1.5 min-w-0"
                             >
-                              {u.name}
+                              <span className="truncate">{u.name}</span>
+                              {u.is_team_up_card && (
+                                <span className="px-1.5 py-0.5 rounded bg-sky-500/25 border border-sky-400/70 text-sky-200 text-[9px] font-black shrink-0">
+                                  🤝 TEAM-UP
+                                </span>
+                              )}
+                              {u.is_legacy_card && (
+                                <span className="px-1.5 py-0.5 rounded bg-amber-500/25 border border-amber-400/70 text-amber-200 text-[9px] font-black shrink-0">
+                                  🏛️ LEGACY
+                                </span>
+                              )}
                             </Link>
                             <p className="text-[11px] text-slate-400 truncate">
                               {u.unit_code} · {u.keywords.slice(0, 2).join(', ')}
@@ -1491,6 +1682,25 @@ export function TeamBuilder({ units }: TeamBuilderProps) {
             )}
           </section>
         </div>
+      )}
+
+      {qrModalMode && (
+        <TeamQrModal
+          mode={qrModalMode}
+          team={qrModalMode === 'share' && activeTeam ? activeTeam : undefined}
+          onImportTeam={(decoded) => {
+            importTeam({
+              name: decoded.name,
+              format: decoded.format,
+              pointLimit: decoded.pointLimit,
+              members: decoded.members,
+              sideline: decoded.sideline,
+              equipment: decoded.equipment,
+            });
+            showToast(`📱 Equipo "${decoded.name}" importado por QR`);
+          }}
+          onClose={() => setQrModalMode(null)}
+        />
       )}
     </div>
   );

@@ -161,14 +161,18 @@ function mapBaseSize(dimensions?: string): BaseSize {
   return 'single';
 }
 
-function inferFormats(releaseDate?: string, rarity?: UnitRarity): FormatLegality[] {
+function inferFormats(
+  releaseDate?: string,
+  rarity?: UnitRarity,
+  isLegacyCard = false
+): FormatLegality[] {
   const formats: FormatLegality[] = ['Golden'];
   const year = releaseDate ? Number(releaseDate.slice(0, 4)) : 0;
   // Modern Age 3-year rolling legality window (WizKids 3-year policy)
   const modernCutoffYear = new Date().getFullYear() - 2;
   if (year >= 2017) formats.push('Silver');
   if (year >= modernCutoffYear) formats.push('Modern');
-  if (rarity === 'Common' || rarity === 'Uncommon' || rarity === 'Rare') {
+  if (!isLegacyCard && (rarity === 'Common' || rarity === 'Uncommon' || rarity === 'Rare')) {
     formats.push('Pulp');
   }
   return formats;
@@ -278,6 +282,8 @@ export function normalizeHcSet(s: HcUnitsSetSummary): Expansion {
 export function normalizeHcListItem(item: HcUnitsListItem, setName: string): Unit {
   const rarity = mapRarity(item.rarity);
   const rawType = (item.type ?? 'character').toLowerCase();
+  const isTeamUpCard = rawType === 'alternate_card';
+  const isLegacyCard = rawType === 'legacy_card';
   const unitType: Unit['unit_type'] =
     rawType === 'bystander' ? 'bystander' : rawType === 'equipment' ? 'equipment' : 'character';
   const defaultFallbackPts = unitType === 'bystander' || unitType === 'equipment' ? 0 : 50;
@@ -303,6 +309,8 @@ export function normalizeHcListItem(item: HcUnitsListItem, setName: string): Uni
     id: item.id,
     unit_code: `${item.set_id.toUpperCase()}-${item.collector_number ?? item.id}`,
     unit_type: unitType,
+    is_team_up_card: isTeamUpCard || undefined,
+    is_legacy_card: isLegacyCard || undefined,
     expansion_id: item.set_id,
     expansion_code: item.set_id.toUpperCase(),
     expansion_name: setName,
@@ -324,7 +332,7 @@ export function normalizeHcListItem(item: HcUnitsListItem, setName: string): Uni
     dial: [],
     dial_length: firstPv?.num_clicks ?? undefined,
     powers_summary: allPowers,
-    formats: inferFormats(item.release_date, rarity),
+    formats: inferFormats(item.release_date, rarity, isLegacyCard),
     image_url: buildImgUrl(item),
     source_url: `https://hcunits.net/units/${item.id}/`,
     updated_at: item.release_date ?? '2026-01-01',
@@ -370,6 +378,7 @@ export function normalizeHcDetail(detail: HcUnitsDetail, setName: string): Unit 
         name_en: sp.name ?? 'SPECIAL POWER',
         description_en: descEn,
         description_es: descEs,
+        powers: Array.isArray(sp.powers) ? sp.powers : undefined,
       });
     }
   });

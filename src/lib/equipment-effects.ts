@@ -272,15 +272,26 @@ export function parseEquipmentFromUnit(unit: Unit): ParsedEquipmentSpec {
   if (!hasWheelRoll && !hasConstructPool) {
     const freeMatch = primaryEn.match(/\bFREE:\s*([^/\n]+)/i);
     const powerMatch = primaryEn.match(/\bPOWER:\s*([^/\n]+)/i);
-    const rawAct = freeMatch?.[0] ?? powerMatch?.[0];
+    const rangeMatch = primaryEn.match(/\bRANGE:\s*([^/\n]+)/i);
+    const closeMatch = primaryEn.match(/\bCLOSE:\s*([^/\n]+)/i);
+    const rawAct = freeMatch?.[0] ?? powerMatch?.[0] ?? rangeMatch?.[0] ?? closeMatch?.[0];
     if (rawAct) {
       const dmgMatch = rawAct.match(/deal\s+(\d+)\s+(penetrating\s+)?damage/i);
+      let attackKind: 'close' | 'range' | undefined;
+      if (/\bmake a range attack\b|\bmake a ranged (?:combat )?attack\b|\bRANGE:/i.test(rawAct)) {
+        attackKind = 'range';
+      } else if (/\bmake a close attack\b|\bCLOSE:/i.test(rawAct)) {
+        attackKind = 'close';
+      } else if (/\bmake an attack\b/i.test(rawAct)) {
+        attackKind = 'range';
+      }
       actionEffect = {
         kind: freeMatch ? 'FREE' : 'POWER',
         label: `${unit.name} (${freeMatch ? 'FREE' : 'POWER'})`,
         description: getReadableSpanishText(rawAct, undefined, true),
-        dealsDamage: dmgMatch ? Number(dmgMatch[1]) : undefined,
-        penetrating: Boolean(dmgMatch?.[2]),
+        attackKind,
+        dealsDamage: !attackKind && dmgMatch ? Number(dmgMatch[1]) : undefined,
+        penetrating: Boolean(dmgMatch?.[2] || /penetrating damage/i.test(rawAct)),
       };
     }
   }

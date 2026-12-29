@@ -34,7 +34,7 @@ const globalIndexCache: { entry: CacheEntry<Unit[]> | null; inflight: Promise<Un
   inflight: null,
 };
 
-const GLOBAL_INDEX_PATH = path.join(process.cwd(), 'data', 'global-units-index.json');
+const GLOBAL_INDEX_PATH = path.join(process.cwd(), 'data', 'global-units-index-v3.json');
 const GLOBAL_INDEX_TTL_MS = 24 * 60 * 60 * 1000;
 
 async function fetchWithTimeout(url: string, timeoutMs = 15000): Promise<Response> {
@@ -99,7 +99,13 @@ export async function fetchHcUnitsBySet(setId: string): Promise<Unit[] | null> {
 
   const raw = await fetchRawSetList(key);
   if (!raw) return null;
-  const items = raw.items.filter((u) => !u.type || u.type === 'character');
+  const items = raw.items.filter(
+    (u) =>
+      !u.type ||
+      u.type === 'character' ||
+      u.type === 'alternate_card' ||
+      u.type === 'legacy_card'
+  );
   const units = items.map((item) => normalizeHcListItem(item, raw.name));
   setUnitsCache.set(key, { value: units, expiresAt: now + CACHE_TTL_MS });
   return units;
@@ -245,8 +251,14 @@ export async function fetchHcUnitDetail(unitId: string): Promise<Unit | null> {
       }
     };
 
-    // Automatically attach printed card bystanders (e.g. spv039 -> spv039bta/b/c for Morlun!)
-    if ((!detail.type || detail.type === 'character') && detail.set_id) {
+    // Automatically attach printed card bystanders & matching Team-Up / Alternate Cards in the same set!
+    if (
+      (!detail.type ||
+        detail.type === 'character' ||
+        detail.type === 'alternate_card' ||
+        detail.type === 'legacy_card') &&
+      detail.set_id
+    ) {
       const rawSet = await fetchRawSetList(detail.set_id);
       const prefix = `${detail.id.toLowerCase()}bt`;
       const matchingBystanders = (rawSet?.items ?? []).filter(
@@ -260,6 +272,31 @@ export async function fetchHcUnitDetail(unitId: string): Promise<Unit | null> {
           })
         );
         unit.associated_bystanders = bystanderDetails;
+      }
+
+      // Attach matching Team-Up / Alternate Cards (e.g. btu014 -> btu014.1, mot028 -> mot028.01, ffgc509 -> ffgc509.1)
+      const baseColNum = (detail.collector_number ?? '').split('.')[0];
+      if (baseColNum) {
+        const relatedAlts = (rawSet?.items ?? [])
+          .filter(
+            (item) =>
+              item.id.toLowerCase() !== detail.id.toLowerCase() &&
+              (item.type === 'alternate_card' ||
+                (detail.type === 'alternate_card' && (!item.type || item.type === 'character'))) &&
+              (item.collector_number ?? '').split('.')[0] === baseColNum
+          )
+          .map((item) => {
+            const norm = normalizeHcListItem(item, setName);
+            return {
+              id: norm.id,
+              unit_code: norm.unit_code,
+              name: norm.name,
+              image_url: norm.image_url,
+            };
+          });
+        if (relatedAlts.length > 0) {
+          unit.team_up_cards = relatedAlts;
+        }
       }
     }
 

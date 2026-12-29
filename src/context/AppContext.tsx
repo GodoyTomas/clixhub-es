@@ -7,6 +7,7 @@ import { createDefaultMatchMapObjects } from '@/lib/map-objects';
 import {
   FormatLegality,
   LanguageMode,
+  MatchHistoryRecord,
   MatchLogEntry,
   MatchPlayerState,
   MatchSession,
@@ -106,6 +107,9 @@ interface AppContextValue {
   startTwoPlayerMatch: (config: TwoPlayerMatchConfig) => void;
   updateMatchSession: (updater: (prev: MatchSession) => MatchSession) => void;
   clearMatchSession: () => void;
+  matchHistory: MatchHistoryRecord[];
+  addMatchHistoryRecord: (record: MatchHistoryRecord) => void;
+  deleteMatchHistoryRecord: (id: string) => void;
   customPhotos: Record<string, string>;
   setUnitPhoto: (unitId: string, dataOrUrl: string) => void;
   // Custom / Emulated Figures usable across the entire app
@@ -145,8 +149,9 @@ const STORAGE_KEYS = {
   OWNED: 'clixhub_owned_v1',
   FAVORITES: 'clixhub_favorites_v1',
   COMPARE: 'clixhub_compare_v1',
-  OFFLINE_UNITS: 'clixhub_offline_units_v1',
+  OFFLINE_UNITS: 'clixhub_offline_units_v2',
   CUSTOM_UNITS: 'clixhub_custom_units_v1',
+  MATCH_HISTORY: 'clixhub_match_history_v1',
 };
 
 const MAX_OFFLINE_CACHED_UNITS = 60;
@@ -229,6 +234,9 @@ function memberToMatchUnit(m: TeamMember, prefix: string): MatchUnitState {
     actedThisTurn: false,
     usedFreePowersThisTurn: [],
     isKO: false,
+    keywords: m.keywords ? [...m.keywords] : [],
+    isTeamUpCard: m.isTeamUpCard,
+    isLegacyCard: m.isLegacyCard,
     modifiers: { speed: 0, attack: 0, defense: 0, damage: 0 },
     outwittedSlots: [],
     inHindering: false,
@@ -318,6 +326,7 @@ function migrateMatchSession(raw: MatchSession | null): MatchSession | null {
     return {
       ...raw,
       version: 3,
+      sessionId: raw.sessionId ?? `sess-${raw.teamName}-${raw.timerDurationSeconds}`,
       activePlayerId: raw.activePlayerId ?? 'p1',
       phase: raw.phase ?? 'beginning',
       actionsUsedThisTurn: raw.actionsUsedThisTurn ?? 0,
@@ -398,6 +407,7 @@ export function AppProvider({ children }: { children: React.ReactNode }) {
   const [teams, setTeams] = useState<SavedTeam[]>([DEFAULT_TEAM]);
   const [activeTeamId, setActiveTeamId] = useState<string | null>(DEFAULT_TEAM.id);
   const [matchSession, setMatchSession] = useState<MatchSession | null>(null);
+  const [matchHistory, setMatchHistory] = useState<MatchHistoryRecord[]>([]);
   const [customPhotos, setCustomPhotos] = useState<Record<string, string>>({});
   const [customUnits, setCustomUnits] = useState<Unit[]>([]);
   const [ownedUnitIds, setOwnedUnitIds] = useState<string[]>([]);
@@ -472,6 +482,12 @@ export function AppProvider({ children }: { children: React.ReactNode }) {
       const savedMatchRaw = localStorage.getItem(STORAGE_KEYS.MATCH);
       if (savedMatchRaw) {
         setMatchSession(migrateMatchSession(JSON.parse(savedMatchRaw)));
+      }
+
+      const savedHistoryRaw = localStorage.getItem(STORAGE_KEYS.MATCH_HISTORY);
+      if (savedHistoryRaw) {
+        const parsed = JSON.parse(savedHistoryRaw);
+        if (Array.isArray(parsed)) setMatchHistory(parsed);
       }
 
       const savedPhotosRaw = localStorage.getItem(STORAGE_KEYS.PHOTOS);
@@ -549,6 +565,23 @@ export function AppProvider({ children }: { children: React.ReactNode }) {
     if (!hydrated) return;
     safePersist(STORAGE_KEYS.TEAMS, JSON.stringify(teams));
   }, [teams, hydrated, safePersist]);
+
+  useEffect(() => {
+    if (!hydrated) return;
+    safePersist(STORAGE_KEYS.MATCH_HISTORY, JSON.stringify(matchHistory.slice(0, 40)));
+  }, [matchHistory, hydrated, safePersist]);
+
+  const addMatchHistoryRecord = useCallback(
+    (record: MatchHistoryRecord) => {
+      setMatchHistory((prev) => [record, ...prev.filter((r) => r.id !== record.id)].slice(0, 40));
+      showToast('🏆 Partida guardada en el Historial');
+    },
+    [showToast]
+  );
+
+  const deleteMatchHistoryRecord = useCallback((id: string) => {
+    setMatchHistory((prev) => prev.filter((r) => r.id !== id));
+  }, []);
 
   useEffect(() => {
     if (!hydrated) return;
@@ -680,6 +713,8 @@ export function AppProvider({ children }: { children: React.ReactNode }) {
         keywords: unit.keywords,
         teamAbilities: unit.team_abilities,
         formats: unit.formats,
+        isTeamUpCard: unit.is_team_up_card || undefined,
+        isLegacyCard: unit.is_legacy_card || undefined,
       };
       setTeams((prev) =>
         prev.map((t) =>
@@ -688,7 +723,43 @@ export function AppProvider({ children }: { children: React.ReactNode }) {
             : t
         )
       );
-      showToast(`${unit.name} (${selectedPoints} pts) agregado al equipo`);
+      // Silently hydrate keywords & teamAbilities when adding from HCUnits list view (which omits them!)
+      if (!unit.is_custom && (unit.keywords.length === 0 || unit.team_abilities.length === 0)) {
+        void clientFetchUnitDetail(unit.id)
+          .then((detail) => {
+            if (!detail) return;
+            setTeams((prev) =>
+              prev.map((t) =>
+                t.id !== effectiveTeamId
+                  ? t
+                  : {
+                      ...t,
+                      members: t.members.map((m) =>
+                        m.instanceId !== member.instanceId
+                          ? m
+                          : {
+                              ...m,
+                              keywords:
+                                detail.keywords.length > 0 ? detail.keywords : m.keywords,
+                              teamAbilities:
+                                detail.team_abilities.length > 0
+                                  ? detail.team_abilities
+                                  : m.teamAbilities,
+                            }
+                      ),
+                    }
+              )
+            );
+          })
+          .catch(() => {});
+      }
+      showToast(
+        unit.is_team_up_card
+          ? `🤝 Carta Team-Up ${unit.name} (${selectedPoints} pts) agregada al equipo`
+          : unit.is_legacy_card
+          ? `🏛️ Legacy Card ${unit.name} (${selectedPoints} pts) agregada al equipo`
+          : `${unit.name} (${selectedPoints} pts) agregado al equipo`
+      );
     },
     [showToast]
   );
@@ -733,6 +804,8 @@ export function AppProvider({ children }: { children: React.ReactNode }) {
         keywords: unit.keywords,
         teamAbilities: unit.team_abilities,
         formats: unit.formats,
+        isTeamUpCard: unit.is_team_up_card || undefined,
+        isLegacyCard: unit.is_legacy_card || undefined,
       };
       setTeams((prev) =>
         prev.map((t) =>
@@ -745,6 +818,35 @@ export function AppProvider({ children }: { children: React.ReactNode }) {
             : t
         )
       );
+      if (!unit.is_custom && (unit.keywords.length === 0 || unit.team_abilities.length === 0)) {
+        void clientFetchUnitDetail(unit.id)
+          .then((detail) => {
+            if (!detail) return;
+            setTeams((prev) =>
+              prev.map((t) =>
+                t.id !== effectiveTeamId
+                  ? t
+                  : {
+                      ...t,
+                      sideline: (t.sideline ?? []).map((m) =>
+                        m.instanceId !== member.instanceId
+                          ? m
+                          : {
+                              ...m,
+                              keywords:
+                                detail.keywords.length > 0 ? detail.keywords : m.keywords,
+                              teamAbilities:
+                                detail.team_abilities.length > 0
+                                  ? detail.team_abilities
+                                  : m.teamAbilities,
+                            }
+                      ),
+                    }
+              )
+            );
+          })
+          .catch(() => {});
+      }
       showToast(`${unit.name} agregado a Sideline (0 pts de equipo)`);
     },
     [showToast]
@@ -910,6 +1012,7 @@ export function AppProvider({ children }: { children: React.ReactNode }) {
 
       const session: MatchSession = {
         version: 3,
+        sessionId: `match-${Date.now()}-${Math.random().toString(36).slice(2, 7)}`,
         teamName: `${p1.teamName} vs ${p2.teamName}`,
         pointLimit: config.pointLimit,
         turnNumber: 1,
@@ -1084,12 +1187,22 @@ export function AppProvider({ children }: { children: React.ReactNode }) {
     if (!unit.dial || unit.dial.length === 0 || unit.is_custom) return;
     setOfflineUnitCache((prev) => {
       const existing = prev[unit.id];
-      // Prevent unnecessary state updates & infinite render loops
+      // Prevent unnecessary state updates & infinite render loops while allowing schema upgrades
+      const existingSpPowersCount = (existing?.special_powers ?? []).reduce(
+        (n, sp) => n + (sp.powers?.length ?? 0),
+        0
+      );
+      const nextSpPowersCount = (unit.special_powers ?? []).reduce(
+        (n, sp) => n + (sp.powers?.length ?? 0),
+        0
+      );
       if (
         existing &&
         existing.dial.length === unit.dial.length &&
         existing.updated_at === unit.updated_at &&
-        existing.name === unit.name
+        existing.name === unit.name &&
+        existingSpPowersCount === nextSpPowersCount &&
+        (existing.associated_cards?.length ?? 0) === (unit.associated_cards?.length ?? 0)
       ) {
         return prev;
       }
@@ -1234,6 +1347,9 @@ export function AppProvider({ children }: { children: React.ReactNode }) {
       startTwoPlayerMatch,
       updateMatchSession,
       clearMatchSession,
+      matchHistory,
+      addMatchHistoryRecord,
+      deleteMatchHistoryRecord,
       customPhotos,
       setUnitPhoto,
       customUnits,
@@ -1282,6 +1398,9 @@ export function AppProvider({ children }: { children: React.ReactNode }) {
       startTwoPlayerMatch,
       updateMatchSession,
       clearMatchSession,
+      matchHistory,
+      addMatchHistoryRecord,
+      deleteMatchHistoryRecord,
       customPhotos,
       setUnitPhoto,
       customUnits,

@@ -26,6 +26,7 @@ import {
 } from '@/lib/match-rules';
 import { getReadableSpanishText } from '@/lib/translator';
 import { CombatStatCell, MatchStatModifiers, PowerSlot, Unit } from '@/types/heroclix';
+import { CircularHeroClixDial } from './CircularHeroClixDial';
 
 interface InteractiveDialProps {
   unit: Unit;
@@ -75,6 +76,7 @@ export function InteractiveDial({
   const [internalClick, setInternalClick] = useState<number>(initialClick);
   const [selectedSlot, setSelectedSlot] = useState<PowerSlot | null>('speed');
   const [showFullTable, setShowFullTable] = useState(false);
+  const [viewMode, setViewMode] = useState<'cards' | 'circular'>('cards');
 
   useEffect(() => {
     setInternalClick(initialClick);
@@ -168,8 +170,32 @@ export function InteractiveDial({
           )}
         </div>
 
-        {/* Starting Lines */}
+        {/* Starting Lines & Dial View Switcher */}
         <div className="flex flex-wrap items-center gap-1.5">
+          <div className="inline-flex rounded-lg bg-surface-950 border border-surface-700 p-0.5">
+            <button
+              type="button"
+              onClick={() => setViewMode('cards')}
+              className={`px-2 py-0.5 rounded-md text-[11px] font-bold transition ${
+                viewMode === 'cards'
+                  ? 'bg-sky-500 text-slate-950'
+                  : 'text-slate-400 hover:text-white'
+              }`}
+            >
+              📊 Cuadrantes
+            </button>
+            <button
+              type="button"
+              onClick={() => setViewMode('circular')}
+              className={`px-2 py-0.5 rounded-md text-[11px] font-bold transition ${
+                viewMode === 'circular'
+                  ? 'bg-sky-500 text-slate-950'
+                  : 'text-slate-400 hover:text-white'
+              }`}
+            >
+              🔵 Base Circular
+            </button>
+          </div>
           {unit.point_values.map((pts, idx) => {
             const startClick = unit.starting_lines[idx] ?? 1;
             const activeStart = currentClick === startClick;
@@ -201,8 +227,20 @@ export function InteractiveDial({
         </div>
       </div>
 
-      {/* Main 4 Combat Values */}
-      {isKO ? (
+      {/* Main 4 Combat Values OR Circular Base Dial */}
+      {viewMode === 'circular' ? (
+        <div className="py-2 flex flex-col items-center">
+          <CircularHeroClixDial
+            unit={unit}
+            currentClick={currentClick}
+            isKO={isKO}
+            modifiers={modifiers}
+            outwittedSlots={outwittedSlots}
+            onTurnClick={(next) => setClick(next)}
+            compact={compact}
+          />
+        </div>
+      ) : isKO ? (
         <div className="py-8 rounded-xl bg-red-950/30 border border-red-800/50 flex flex-col items-center justify-center gap-2 text-center">
           <Skull className="w-10 h-10 text-red-400" />
           <p className="font-black text-xl text-red-300 tracking-wide">FIGURA EN KO</p>

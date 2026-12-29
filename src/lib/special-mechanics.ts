@@ -1,4 +1,5 @@
-import { PowerSlot, Unit } from '@/types/heroclix';
+import { MatchStatModifiers, PowerSlot, Unit } from '@/types/heroclix';
+import { getReadableSpanishText } from '@/lib/translator';
 
 export interface SidelineSwapMechanic {
   traitName: string;
@@ -42,9 +43,31 @@ export interface KoCounterTriggerMechanic {
   traitName: string;
   counterName: string;
   triggerKeyword?: string;
+  triggerName?: string;
+  appliesToBystanders?: boolean;
+  /** True when the KO'd unit/bystander ITSELF grants tokens/modifiers to surviving friendly characters */
+  grantsToAlliesOnSelfKO?: boolean;
   preventsFirstKO?: boolean;
   spendForAllStatsPlusOne?: boolean;
+  /** Passive stat modifiers granted automatically while the character holds this token */
+  passiveStatBonus?: Partial<MatchStatModifiers>;
+  /** True when passiveStatBonus multiplies by token count ("for each X token") */
+  scalesWithCount?: boolean;
   summaryEs: string;
+}
+
+export interface TeamUpMechanic {
+  traitName: string;
+  descriptionEn: string;
+  descriptionEs: string;
+  requiredThemeKeywords: string[];
+  /** e.g. Robin ffgc502.1: friendly characters with Young Justice/Outsiders gain Teen Titans keyword */
+  keywordBridge?: {
+    fromKeywords: string[];
+    grantsKeyword: string;
+  };
+  /** e.g. Sgt. Rock mot028.01: friendly characters with Formidable Resolve start the game with 1 token */
+  startsWithTokenName?: string;
 }
 
 export interface UnitSpecialMechanics {
@@ -53,6 +76,145 @@ export interface UnitSpecialMechanics {
   koInheritance: KoInheritanceMechanic | null;
   koCounterTriggers: KoCounterTriggerMechanic[];
   namedCounters: string[];
+  teamUp: TeamUpMechanic | null;
+}
+
+function parseCounterPassiveStatBonus(
+  text: string,
+  counterName: string
+): { bonus?: Partial<MatchStatModifiers>; scalesWithCount?: boolean } {
+  const lower = text.toLowerCase();
+  const escaped = counterName.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
+  const clauses = text.split(/\/\/|\.|;|\n/);
+  const bonus: Partial<MatchStatModifiers> = {};
+  let scalesWithCount = false;
+
+  for (const rawClause of clauses) {
+    const c = rawClause.trim();
+    if (!c) continue;
+    // Skip FREE/POWER spend clauses — those are activated, not passive!
+    if (/\b(FREE|POWER)\s*:|\bremove\b.*\btoken/i.test(c)) continue;
+    const mentionsToken =
+      new RegExp(escaped, 'i').test(c) ||
+      /\bfor each (?:of its |of those )?(?:[a-z]+\s+)?tokens?\b/i.test(c) ||
+      /\bhas (?:a|one or more) (?:[a-z]+\s+)?tokens?\b/i.test(c);
+    if (!mentionsToken) continue;
+
+    if (/\bfor each\b|\bper\b/i.test(c)) {
+      scalesWithCount = true;
+    }
+
+    const allMatch = c.match(/modify\s+(?:[\w'’]+\s+)?(?:all\s+)?combat values\s+(?:by\s+)?([+-]\d+)/i);
+    if (allMatch) {
+      const d = Number(allMatch[1]);
+      if (!Number.isNaN(d) && d !== 0) {
+        bonus.speed = (bonus.speed ?? 0) + d;
+        bonus.attack = (bonus.attack ?? 0) + d;
+        bonus.defense = (bonus.defense ?? 0) + d;
+        bonus.damage = (bonus.damage ?? 0) + d;
+      }
+      continue;
+    }
+
+    const slots: Array<[keyof MatchStatModifiers, RegExp]> = [
+      ['speed', /modify\s+(?:[^.,;]*?\b)?speed\s+(?:by\s+)?([+-]\d+)|([+-]\d+)\s+(?:to\s+)?speed\b/i],
+      ['attack', /modify\s+(?:[^.,;]*?\b)?attack\s+(?:by\s+)?([+-]\d+)|([+-]\d+)\s+(?:to\s+)?attack\b/i],
+      ['defense', /modify\s+(?:[^.,;]*?\b)?defense\s+(?:by\s+)?([+-]\d+)|([+-]\d+)\s+(?:to\s+)?defense\b/i],
+      ['damage', /modify\s+(?:[^.,;]*?\b)?damage\s+(?:by\s+)?([+-]\d+)|([+-]\d+)\s+(?:to\s+)?damage\b/i],
+    ];
+    for (const [slot, rx] of slots) {
+      const m = c.match(rx);
+      if (m) {
+        const d = Number(m[1] ?? m[2]);
+        if (!Number.isNaN(d) && d !== 0) {
+          bonus[slot] = (bonus[slot] ?? 0) + d;
+        }
+      }
+    }
+  }
+
+  // Also check "when [this] is KO'd, friendly characters modify ... +1" (bystander death buff!)
+  if (Object.keys(bonus).length === 0 && /is ko'?d/i.test(lower)) {
+    const deathBuff = text.match(/is ko'?d[^.]*?modify\s+(?:[^.,;]*?\b)?(combat values|speed|attack|defense|damage)\s+(?:by\s+)?([+-]\d+)/i);
+    if (deathBuff) {
+      const target = deathBuff[1].toLowerCase();
+      const d = Number(deathBuff[2]);
+      if (!Number.isNaN(d) && d !== 0) {
+        if (target === 'combat values') {
+          bonus.speed = d;
+          bonus.attack = d;
+          bonus.defense = d;
+          bonus.damage = d;
+        } else {
+          bonus[target as keyof MatchStatModifiers] = d;
+        }
+      }
+    }
+  }
+
+  return Object.keys(bonus).length > 0 ? { bonus, scalesWithCount } : {};
+}
+
+export function detectTeamUpMechanic(unit: Unit): TeamUpMechanic | null {
+  const tuTrait = (unit.traits ?? []).find((t) =>
+    /^team[-\s]?up\b/i.test(t.name_en.trim())
+  );
+  if (!tuTrait) return null;
+
+  const titleAfterColon = tuTrait.name_en.replace(/^team[-\s]?up\s*:\s*/i, '').trim();
+  const descEn = tuTrait.description_en ?? '';
+  const descEs = getReadableSpanishText(descEn, tuTrait.description_es, true);
+
+  const reqKeywords = new Set<string>();
+  // Match "on a <Keyword> themed team" or "part of a <Keyword> themed team"
+  const themeRx =
+    /(?:on|part of)\s+a(?:n)?\s+([A-Z][A-Za-z0-9\s'-]{2,40}?)\s+themed\s+team/gi;
+  let tm: RegExpExecArray | null;
+  while ((tm = themeRx.exec(descEn)) !== null) {
+    const kw = tm[1].trim();
+    if (!/^listed$/i.test(kw)) reqKeywords.add(kw);
+  }
+  // If description says "listed themed team", pull keywords from trait title (e.g. "HYDRA, MASTERS OF EVIL" or "ARKHAM ASYLUM OR SUICIDE SQUAD THEMED TEAM")
+  if (reqKeywords.size === 0 && /listed\s+themed\s+team/i.test(descEn) && titleAfterColon) {
+    const cleanedTitle = titleAfterColon.replace(/\s+themed\s+team$/i, '').trim();
+    for (const part of cleanedTitle.split(/,|\bor\b/i)) {
+      const k = part.trim();
+      if (k.length >= 2) reqKeywords.add(k);
+    }
+  }
+
+  let keywordBridge: TeamUpMechanic['keywordBridge'];
+  const bridgeMatch = descEn.match(
+    /when establishing themed teams,\s*friendly characters with the\s+([A-Za-z0-9\s,'-]+?)\s+keywords?\s+gain the\s+([A-Za-z0-9\s'-]+?)\s+keyword/i
+  );
+  if (bridgeMatch) {
+    const fromKeywords = bridgeMatch[1]
+      .split(/,|\bor\b|\band\b/i)
+      .map((s) => s.trim())
+      .filter(Boolean);
+    const grantsKeyword = bridgeMatch[2].trim();
+    if (fromKeywords.length > 0 && grantsKeyword) {
+      keywordBridge = { fromKeywords, grantsKeyword };
+      reqKeywords.add(grantsKeyword);
+    }
+  }
+
+  let startsWithTokenName: string | undefined;
+  const startTokMatch = descEn.match(
+    /starts?\s+the\s+game\s+with\s+(?:a|an|1)\s+([A-Z][A-Za-z0-9\s'-]{2,32}?)\s+token/i
+  );
+  if (startTokMatch) {
+    startsWithTokenName = startTokMatch[1].trim();
+  }
+
+  return {
+    traitName: tuTrait.name_es || tuTrait.name_en,
+    descriptionEn: descEn,
+    descriptionEs: descEs,
+    requiredThemeKeywords: Array.from(reqKeywords),
+    keywordBridge,
+    startsWithTokenName,
+  };
 }
 
 export function detectSpecialMechanics(unit: Unit): UnitSpecialMechanics {
@@ -280,10 +442,11 @@ export function detectSpecialMechanics(unit: Unit): UnitSpecialMechanics {
     }
   }
 
-  // 4. Detect KO Counter Triggers & Named Counters (Formidable Resolve, Slash, Vengeance, Rally, etc.)
+  // 4. Detect KO Counter Triggers & Named Counters (Formidable Resolve, Bystander KO tokens, Vengeance, Slash, Rally, etc.)
+  const seenTriggers = new Set<string>();
   for (const entry of allEntries) {
     const tokenMatch = entry.text.match(
-      /give\s+[^.,;]+?\s+a\s+([A-Z][A-Za-z0-9\s'-]{2,28}?)\s+(token|marker)/i
+      /(?:give|place|put|add|gains?|receives?)\s+(?:[^.,;]{0,50}?\s+)?(?:a|an|1)\s+([A-Z][A-Za-z0-9\s'-]{2,28}?)\s+(token|marker)/i
     );
     const isFormidableResolve = /formidable resolve/i.test(entry.text);
     const isSlash = /slash\s+marker/i.test(entry.text);
@@ -291,31 +454,88 @@ export function detectSpecialMechanics(unit: Unit): UnitSpecialMechanics {
 
     if (isFormidableResolve) {
       namedCounters.add('Formidable Resolve');
-      const kwMatch = entry.text.match(/with the\s+([A-Za-z0-9\s'-]+?)\s+keyword/i);
-      const preventsFirstKO = /first time .* would be ko/i.test(entry.text);
-      const spendForAllStatsPlusOne = /modify .* combat values by \+1/i.test(entry.text);
-      koCounterTriggers.push({
-        traitName: entry.name,
-        counterName: 'Formidable Resolve',
-        triggerKeyword: kwMatch ? kwMatch[1].trim() : 'Soldier',
-        preventsFirstKO,
-        spendForAllStatsPlusOne,
-        summaryEs: preventsFirstKO
-          ? 'Cuando un aliado Soldier cae KO, gana 1 token Formidable Resolve. La primera vez que fuera a quedar KO, quita sus tokens y sobrevive curando 1 clic por token.'
-          : 'Cuando un aliado Soldier cae KO, gana 1 token Formidable Resolve (FREE: quitalo para +1 a todos los valores de combate).',
-      });
+      if (/is\s+ko'?d|ko'?d/i.test(entry.text)) {
+        const kwMatch = entry.text.match(/with the\s+([A-Za-z0-9\s'-]+?)\s+keyword/i);
+        const preventsFirstKO = /first time .* would be ko/i.test(entry.text);
+        const spendForAllStatsPlusOne = /modify .* combat values by \+1/i.test(entry.text);
+        const trigKey = 'fr:formidable_resolve';
+        if (!seenTriggers.has(trigKey)) {
+          seenTriggers.add(trigKey);
+          koCounterTriggers.push({
+            traitName: entry.name,
+            counterName: 'Formidable Resolve',
+            triggerKeyword: kwMatch ? kwMatch[1].trim() : 'Soldier',
+            preventsFirstKO,
+            spendForAllStatsPlusOne,
+            summaryEs: preventsFirstKO
+              ? 'Cuando un aliado Soldier cae KO, gana 1 token Formidable Resolve. La primera vez que fuera a quedar KO, quita sus tokens y sobrevive curando 1 clic por token.'
+              : 'Cuando un aliado Soldier cae KO, gana 1 token Formidable Resolve (FREE: quitalo para +1 a todos los valores de combate).',
+          });
+        }
+      }
     } else if (tokenMatch && !/action\s+token/i.test(tokenMatch[0])) {
       const counterName = tokenMatch[1].trim();
       namedCounters.add(counterName);
-      if (/when a friendly character .* is ko/i.test(entry.text)) {
+
+      const isFriendlyKoTrigger =
+        /when\s+(?:a|an|another|one or more|any)?\s*(?:adjacent\s+)?friendly\s+(?:character|bystander|character or bystander|[A-Za-z0-9\s'-]{2,32}?)\s+(?:with [^.,;]+?\s+)?is\s+ko'?d/i.test(
+          entry.text
+        ) ||
+        /when\s+(?:a|an|another)?\s*(?:friendly\s+)?bystander[^.,;]*?is\s+ko'?d/i.test(entry.text);
+
+      const unitNameEsc = unit.name.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
+      const isSelfKoGrantsAllies =
+        (new RegExp(`when\\s+(?:this\\s+(?:character|bystander)|${unitNameEsc})\\s+is\\s+ko'?d`, 'i').test(
+          entry.text
+        ) ||
+          /when\s+ko'?d,\s*give\s+friendly/i.test(entry.text)) &&
+        /friendly|allied|adjacent/i.test(entry.text);
+
+      if (isFriendlyKoTrigger || isSelfKoGrantsAllies) {
         const kwMatch = entry.text.match(/with the\s+([A-Za-z0-9\s'-]+?)\s+keyword/i);
+        const appliesToBystanders = /\bbystander/i.test(entry.text);
+        const passive = parseCounterPassiveStatBonus(entry.text, counterName);
+        const spendForAllStatsPlusOne =
+          /\b(?:FREE|POWER)\s*:[^.]*remove[^.]*token[^.]*modify[^.]*combat values/i.test(entry.text);
+        const trigKey = `${counterName.toLowerCase()}:${isSelfKoGrantsAllies ? 'self' : 'ally'}`;
+        if (!seenTriggers.has(trigKey)) {
+          seenTriggers.add(trigKey);
+          koCounterTriggers.push({
+            traitName: entry.name,
+            counterName,
+            triggerKeyword: kwMatch ? kwMatch[1].trim() : undefined,
+            appliesToBystanders,
+            grantsToAlliesOnSelfKO: isSelfKoGrantsAllies || undefined,
+            passiveStatBonus: passive.bonus,
+            scalesWithCount: passive.scalesWithCount,
+            spendForAllStatsPlusOne,
+            summaryEs: isSelfKoGrantsAllies
+              ? `Cuando ${unit.name} cae KO, otorga 1 token ${counterName} a los aliados sobrevivientes.`
+              : `Cuando cae KO un ${appliesToBystanders ? 'bystander/aliado' : 'aliado'}${
+                  kwMatch ? ` (${kwMatch[1].trim()})` : ''
+                }, gana 1 token ${counterName}.`,
+          });
+        }
+      }
+    } else if (
+      unit.unit_type === 'bystander' &&
+      /when\s+[^.,;]*?is\s+ko'?d/i.test(entry.text) &&
+      /modify\s+(?:[^.,;]*?\b)?(combat values|speed|attack|defense|damage)\s+(?:by\s+)?[+-]\d+/i.test(
+        entry.text
+      )
+    ) {
+      // Bystander whose KO directly grants a passive buff token to friendly characters!
+      const counterName = entry.name || `${unit.name} KO`;
+      const passive = parseCounterPassiveStatBonus(entry.text, counterName);
+      if (passive.bonus) {
+        namedCounters.add(counterName);
         koCounterTriggers.push({
           traitName: entry.name,
           counterName,
-          triggerKeyword: kwMatch ? kwMatch[1].trim() : undefined,
-          summaryEs: `Cuando cae KO un aliado${
-            kwMatch ? ` (${kwMatch[1].trim()})` : ''
-          }, gana 1 token ${counterName}.`,
+          grantsToAlliesOnSelfKO: true,
+          passiveStatBonus: passive.bonus,
+          scalesWithCount: false,
+          summaryEs: `Al caer KO ${unit.name}, otorga modificador pasivo a aliados.`,
         });
       }
     }
@@ -324,11 +544,14 @@ export function detectSpecialMechanics(unit: Unit): UnitSpecialMechanics {
     if (isRally) namedCounters.add('Rally');
   }
 
+  const teamUp = detectTeamUpMechanic(unit);
+
   return {
     sidelineSwap,
     generators,
     koInheritance,
     koCounterTriggers,
     namedCounters: Array.from(namedCounters),
+    teamUp,
   };
 }

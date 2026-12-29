@@ -7,24 +7,31 @@ import {
   Coins,
   Cpu,
   Dices,
+  History,
   Loader2,
   Play,
   Plus,
+  QrCode,
   Search,
+  Star,
   Swords,
   Trash2,
+  Trophy,
   Users,
 } from 'lucide-react';
 import { useApp } from '@/context/AppContext';
 import { clientFetchFeaturedUnits, clientSearchGlobalUnits } from '@/lib/catalog-client';
 import {
   calculateThemeTeam,
+  FirstPlayerInitiativeResult,
   flipCoin,
   POINT_LIMIT_OPTIONS,
-  rollMultiDice,
+  rollFirstPlayerInitiative,
 } from '@/lib/match-rules';
 import { TeamEquipment, TeamMember, Unit } from '@/types/heroclix';
 import { FigureThumbnail } from './FigureThumbnail';
+import { HeroClixDieFace } from './DiceRoller';
+import { TeamQrModal } from './TeamQrModal';
 
 interface MatchSetupMenuProps {
   seedUnits: Unit[];
@@ -48,7 +55,18 @@ function unitToMember(unit: Unit, pointIdx = 0): TeamMember {
 }
 
 export function MatchSetupMenu({ seedUnits }: MatchSetupMenuProps) {
-  const { hydrated, teams, customUnits, customPhotos, startTwoPlayerMatch, showToast } = useApp();
+  const {
+    hydrated,
+    teams,
+    customUnits,
+    customPhotos,
+    matchHistory,
+    deleteMatchHistoryRecord,
+    startTwoPlayerMatch,
+    showToast,
+  } = useApp();
+
+  const [qrImportSlot, setQrImportSlot] = useState<'p1' | 'p2' | null>(null);
 
   const [pointLimit, setPointLimit] = useState<number>(300);
   const [customPointsMode, setCustomPointsMode] = useState<boolean>(false);
@@ -99,6 +117,7 @@ export function MatchSetupMenu({ seedUnits }: MatchSetupMenuProps) {
 
   const [startingPlayer, setStartingPlayer] = useState<'p1' | 'p2'>('p1');
   const [initResult, setInitResult] = useState<string | null>(null);
+  const [initDiceDetails, setInitDiceDetails] = useState<FirstPlayerInitiativeResult | null>(null);
 
   const [targetSlot, setTargetSlot] = useState<'p1' | 'p2'>('p1');
   const [addTargetKind, setAddTargetKind] = useState<'main' | 'sideline'>('main');
@@ -258,27 +277,45 @@ export function MatchSetupMenu({ seedUnits }: MatchSetupMenuProps) {
     else setP2Members(updater);
   };
 
+  const buildInitSummaryText = (
+    res: FirstPlayerInitiativeResult,
+    firstPlayerId: 'p1' | 'p2'
+  ) => {
+    const winnerName = res.winner === 'p1' ? p1Name : p2Name;
+    const firstName = firstPlayerId === 'p1' ? p1Name : p2Name;
+    const mapChooserName = firstPlayerId === 'p1' ? p2Name : p1Name;
+    const tieTag =
+      res.tieRounds.length > 0
+        ? ` (${res.tieRounds.length} empate${res.tieRounds.length > 1 ? 's' : ''} re-tirado${
+            res.tieRounds.length > 1 ? 's' : ''
+          })`
+        : '';
+    return `🎲 Iniciativa 2d6${tieTag}: ${p1Name} [${res.p1Rolls[0]}+${res.p1Rolls[1]}]${
+      res.p1Bonus ? `+${res.p1Bonus} Temático` : ''
+    }=${res.p1Total} vs ${p2Name} [${res.p2Rolls[0]}+${res.p2Rolls[1]}]${
+      res.p2Bonus ? `+${res.p2Bonus} Temático` : ''
+    }=${res.p2Total} → Ganó ${winnerName}. Empieza ${firstName} (elige zona de inicio) · ${mapChooserName} elige Mapa.`;
+  };
+
   const handleRollInitiative = () => {
-    const r1 = rollMultiDice(6, 2, p1Theme.initiativeBonus);
-    const r2 = rollMultiDice(6, 2, p2Theme.initiativeBonus);
-    const winner: 'p1' | 'p2' = r1.total >= r2.total ? 'p1' : 'p2';
-    setStartingPlayer(winner);
-    const winnerName = winner === 'p1' ? p1Name : p2Name;
-    const summary = `Iniciativa: ${p1Name} sacó ${r1.total} ([${r1.rolls.join('+')}]${
-      p1Theme.initiativeBonus ? `+${p1Theme.initiativeBonus}` : ''
-    }) vs ${p2Name} sacó ${r2.total} ([${r2.rolls.join('+')}]${
-      p2Theme.initiativeBonus ? `+${p2Theme.initiativeBonus}` : ''
-    }) → Empieza ${winnerName}.`;
+    const res = rollFirstPlayerInitiative(p1Theme.initiativeBonus, p2Theme.initiativeBonus);
+    setInitDiceDetails(res);
+    setStartingPlayer(res.winner);
+    const summary = buildInitSummaryText(res, res.winner);
     setInitResult(summary);
-    showToast(`¡Empieza ${winnerName}!`);
+    const winnerName = res.winner === 'p1' ? p1Name : p2Name;
+    showToast(
+      `🎲 ¡${winnerName} ganó la iniciativa (${res.p1Total} vs ${res.p2Total})! Elegí si va 1ro o 2do.`
+    );
   };
 
   const handleFlipInitCoin = () => {
     const coin = flipCoin();
     const winner: 'p1' | 'p2' = coin.isHeads ? 'p1' : 'p2';
+    setInitDiceDetails(null);
     setStartingPlayer(winner);
     const winnerName = winner === 'p1' ? p1Name : p2Name;
-    const summary = `Moneda de inicio: salió ${coin.side.toUpperCase()} (${
+    const summary = `🪙 Moneda de inicio (50/50 sin bono temático): salió ${coin.side.toUpperCase()} (${
       coin.isHeads ? p1Name : p2Name
     }) → Empieza ${winnerName}.`;
     setInitResult(summary);
@@ -464,7 +501,7 @@ export function MatchSetupMenu({ seedUnits }: MatchSetupMenuProps) {
               </div>
             </div>
 
-            {/* Load from Saved Team */}
+            {/* Load from Saved Team OR Import via QR Code */}
             <div className="flex flex-wrap items-center gap-2">
               <select
                 value=""
@@ -480,6 +517,17 @@ export function MatchSetupMenu({ seedUnits }: MatchSetupMenuProps) {
                   </option>
                 ))}
               </select>
+              <button
+                type="button"
+                onClick={(e) => {
+                  e.stopPropagation();
+                  setQrImportSlot(pl.id);
+                }}
+                className="px-2.5 py-1.5 rounded-xl bg-sky-500/20 hover:bg-sky-500/35 border border-sky-400/50 text-sky-200 text-xs font-black flex items-center gap-1"
+                title="Escanear QR o pegar código del equipo de tu rival"
+              >
+                <QrCode className="w-3.5 h-3.5" /> QR
+              </button>
               {pl.members.length > 0 && (
                 <button
                   type="button"
@@ -652,61 +700,214 @@ export function MatchSetupMenu({ seedUnits }: MatchSetupMenuProps) {
         ))}
       </div>
 
-      {/* Initiative + Launch Match Bar */}
-      <section className="rounded-2xl bg-surface-900 border border-emerald-500/40 p-4 flex flex-col md:flex-row md:items-center justify-between gap-4">
-        <div className="space-y-1.5">
-          <div className="flex flex-wrap items-center gap-2">
-            <button
-              type="button"
-              onClick={handleRollInitiative}
-              className="px-3.5 py-2 rounded-xl bg-indigo-500/20 hover:bg-indigo-500/35 border border-indigo-400/50 text-indigo-200 text-xs font-black flex items-center gap-1.5"
-            >
-              <Dices className="w-4 h-4" /> Tirar Iniciativa (2d6 + Theme)
-            </button>
-            <button
-              type="button"
-              onClick={handleFlipInitCoin}
-              className="px-3 py-2 rounded-xl bg-amber-500/20 hover:bg-amber-500/35 border border-amber-400/50 text-amber-200 text-xs font-black flex items-center gap-1.5"
-              title="Lanzar moneda (Cara = J1, Cruz = J2)"
-            >
-              <Coins className="w-4 h-4" /> Moneda (Cara/Cruz)
-            </button>
-            <div className="flex items-center gap-1 text-xs">
-              <span className="text-slate-400">Empieza:</span>
-              <button
-                type="button"
-                onClick={() => setStartingPlayer('p1')}
-                className={`px-2.5 py-1 rounded-lg font-bold border ${
-                  startingPlayer === 'p1'
-                    ? 'bg-sky-500 text-slate-950 border-sky-300'
-                    : 'bg-surface-950 border-surface-700 text-slate-300'
+      {/* Initiative (2d6 + Theme Team +3 Official 2026 OR Coin Flip 50/50) + Launch Match Bar */}
+      <section className="rounded-2xl bg-surface-900 border border-emerald-500/40 p-4 space-y-3">
+        <div className="flex flex-col lg:flex-row lg:items-center justify-between gap-3">
+          <div className="space-y-2 flex-1">
+            {/* Live Theme Team Initiative Bonus Preview */}
+            <div className="flex flex-wrap items-center gap-2 text-[11px]">
+              <span className="font-black uppercase text-slate-300">
+                Bono Temático en 2d6 (Regla 2026 §23.2):
+              </span>
+              <span
+                className={`px-2 py-0.5 rounded-lg border font-bold ${
+                  p1Theme.initiativeBonus > 0
+                    ? 'bg-sky-500/20 border-sky-400/60 text-sky-200'
+                    : 'bg-surface-950 border-surface-700 text-slate-400'
                 }`}
               >
-                {p1Name}
-              </button>
-              <button
-                type="button"
-                onClick={() => setStartingPlayer('p2')}
-                className={`px-2.5 py-1 rounded-lg font-bold border ${
-                  startingPlayer === 'p2'
-                    ? 'bg-rose-500 text-white border-rose-300'
-                    : 'bg-surface-950 border-surface-700 text-slate-300'
+                {p1Name}:{' '}
+                {p1Theme.initiativeBonus > 0
+                  ? `✨ Temático (${p1Theme.sharedKeywords[0]}) → +${p1Theme.initiativeBonus}`
+                  : 'Sin Temático (+0)'}
+              </span>
+              <span
+                className={`px-2 py-0.5 rounded-lg border font-bold ${
+                  p2Theme.initiativeBonus > 0
+                    ? 'bg-rose-500/20 border-rose-400/60 text-rose-200'
+                    : 'bg-surface-950 border-surface-700 text-slate-400'
                 }`}
               >
-                {p2Name}
-              </button>
+                {p2Name}:{' '}
+                {p2Theme.initiativeBonus > 0
+                  ? `✨ Temático (${p2Theme.sharedKeywords[0]}) → +${p2Theme.initiativeBonus}`
+                  : 'Sin Temático (+0)'}
+              </span>
             </div>
-          </div>
-          {initResult && <p className="text-xs text-emerald-300 font-semibold">{initResult}</p>}
-        </div>
 
-        <button
-          type="button"
-          onClick={handleStartMatch}
-          className="px-6 py-3 rounded-xl bg-emerald-500 hover:bg-emerald-400 text-slate-950 font-black text-sm flex items-center justify-center gap-2 shadow-lg shadow-emerald-500/20 transition shrink-0"
-        >
-          <Play className="w-4 h-4 fill-current" /> Iniciar Partida Momento a Momento
-        </button>
+            <div className="flex flex-wrap items-center gap-2">
+              <button
+                type="button"
+                onClick={handleRollInitiative}
+                className="px-3.5 py-2 rounded-xl bg-indigo-500/25 hover:bg-indigo-500/40 border border-indigo-400/60 text-indigo-100 text-xs font-black flex items-center gap-1.5"
+                title="Regla oficial HeroClix 2026: 2d6 + 3 si tenés Equipo Temático (empates se re-tiran)"
+              >
+                <Dices className="w-4 h-4" /> Tirar Iniciativa (2d6 + Temático)
+              </button>
+              <button
+                type="button"
+                onClick={handleFlipInitCoin}
+                className="px-3 py-2 rounded-xl bg-amber-500/20 hover:bg-amber-500/35 border border-amber-400/50 text-amber-200 text-xs font-black flex items-center gap-1.5"
+                title="Lanzar moneda 50/50 (Cara = J1, Cruz = J2 · sin bono temático)"
+              >
+                <Coins className="w-4 h-4" /> Moneda (Cara/Cruz)
+              </button>
+              <div className="flex items-center gap-1 text-xs">
+                <span className="text-slate-400">Empieza:</span>
+                <button
+                  type="button"
+                  onClick={() => {
+                    setStartingPlayer('p1');
+                    if (initDiceDetails) setInitResult(buildInitSummaryText(initDiceDetails, 'p1'));
+                  }}
+                  className={`px-2.5 py-1 rounded-lg font-bold border ${
+                    startingPlayer === 'p1'
+                      ? 'bg-sky-500 text-slate-950 border-sky-300'
+                      : 'bg-surface-950 border-surface-700 text-slate-300'
+                  }`}
+                >
+                  {p1Name}
+                </button>
+                <button
+                  type="button"
+                  onClick={() => {
+                    setStartingPlayer('p2');
+                    if (initDiceDetails) setInitResult(buildInitSummaryText(initDiceDetails, 'p2'));
+                  }}
+                  className={`px-2.5 py-1 rounded-lg font-bold border ${
+                    startingPlayer === 'p2'
+                      ? 'bg-rose-500 text-white border-rose-300'
+                      : 'bg-surface-950 border-surface-700 text-slate-300'
+                  }`}
+                >
+                  {p2Name}
+                </button>
+              </div>
+            </div>
+
+            {/* Visual 2d6 Initiative Breakdown + Official Winner Choice (1st Player vs Map Choice) */}
+            {initDiceDetails && (
+              <div className="p-3 rounded-xl bg-surface-950 border border-indigo-400/45 space-y-2.5">
+                <div className="grid grid-cols-1 sm:grid-cols-2 gap-2.5">
+                  {(
+                    [
+                      {
+                        id: 'p1' as const,
+                        name: p1Name,
+                        rolls: initDiceDetails.p1Rolls,
+                        bonus: initDiceDetails.p1Bonus,
+                        total: initDiceDetails.p1Total,
+                        accent: 'border-sky-400/60 text-sky-200',
+                      },
+                      {
+                        id: 'p2' as const,
+                        name: p2Name,
+                        rolls: initDiceDetails.p2Rolls,
+                        bonus: initDiceDetails.p2Bonus,
+                        total: initDiceDetails.p2Total,
+                        accent: 'border-rose-400/60 text-rose-200',
+                      },
+                    ] as const
+                  ).map((side) => {
+                    const isWinner = initDiceDetails.winner === side.id;
+                    return (
+                      <div
+                        key={`init-dice-${side.id}`}
+                        className={`p-2.5 rounded-xl border flex items-center justify-between gap-2 ${
+                          isWinner
+                            ? `${side.accent} bg-indigo-950/40 ring-1 ring-emerald-400/60`
+                            : 'border-surface-800 bg-surface-900/60 text-slate-300'
+                        }`}
+                      >
+                        <div className="flex items-center gap-1.5">
+                          <HeroClixDieFace value={side.rolls[0]} size="sm" />
+                          <HeroClixDieFace value={side.rolls[1]} size="sm" />
+                          <div className="ml-1">
+                            <p className="text-xs font-black text-white flex items-center gap-1">
+                              {side.name}
+                              {isWinner && (
+                                <span className="text-[9px] px-1.5 py-0.2 rounded bg-emerald-500 text-slate-950 font-black">
+                                  GANÓ
+                                </span>
+                              )}
+                            </p>
+                            <p className="text-[10px] font-mono text-slate-400">
+                              [{side.rolls[0]}+{side.rolls[1]}]
+                              {side.bonus > 0 ? ` + ${side.bonus} Temático` : ' + 0'}
+                            </p>
+                          </div>
+                        </div>
+                        <span className="text-xl font-black font-mono text-white">
+                          {side.total}
+                        </span>
+                      </div>
+                    );
+                  })}
+                </div>
+
+                {initDiceDetails.tieRounds.length > 0 && (
+                  <p className="text-[10px] text-amber-300 font-bold">
+                    🔄 Empate re-tirado automáticamente ({initDiceDetails.tieRounds.length}x):{' '}
+                    {initDiceDetails.tieRounds
+                      .map((tr) => `${tr.p1Total}-${tr.p2Total}`)
+                      .join(', ')}
+                  </p>
+                )}
+
+                <div className="flex flex-wrap items-center justify-between gap-2 pt-1.5 border-t border-surface-800 text-[11px]">
+                  <span className="text-emerald-200 font-bold">
+                    🏆 <strong>{initDiceDetails.winner === 'p1' ? p1Name : p2Name}</strong> ganó la tirada y decide:
+                  </span>
+                  <div className="flex flex-wrap gap-1.5">
+                    <button
+                      type="button"
+                      onClick={() => {
+                        setStartingPlayer(initDiceDetails.winner);
+                        setInitResult(
+                          buildInitSummaryText(initDiceDetails, initDiceDetails.winner)
+                        );
+                      }}
+                      className={`px-2.5 py-1 rounded-lg font-black border ${
+                        startingPlayer === initDiceDetails.winner
+                          ? 'bg-emerald-500 text-slate-950 border-emerald-300'
+                          : 'bg-surface-900 border-surface-700 text-slate-300'
+                      }`}
+                    >
+                      ⚡ Ir 1ro (elige zona de inicio)
+                    </button>
+                    <button
+                      type="button"
+                      onClick={() => {
+                        const other = initDiceDetails.winner === 'p1' ? 'p2' : 'p1';
+                        setStartingPlayer(other);
+                        setInitResult(buildInitSummaryText(initDiceDetails, other));
+                      }}
+                      className={`px-2.5 py-1 rounded-lg font-black border ${
+                        startingPlayer !== initDiceDetails.winner
+                          ? 'bg-amber-500 text-slate-950 border-amber-300'
+                          : 'bg-surface-900 border-surface-700 text-slate-300'
+                      }`}
+                    >
+                      🗺️ Ir 2do (elige Mapa)
+                    </button>
+                  </div>
+                </div>
+              </div>
+            )}
+
+            {initResult && !initDiceDetails && (
+              <p className="text-xs text-emerald-300 font-semibold">{initResult}</p>
+            )}
+          </div>
+
+          <button
+            type="button"
+            onClick={handleStartMatch}
+            className="px-6 py-3 rounded-xl bg-emerald-500 hover:bg-emerald-400 text-slate-950 font-black text-sm flex items-center justify-center gap-2 shadow-lg shadow-emerald-500/20 transition shrink-0"
+          >
+            <Play className="w-4 h-4 fill-current" /> Iniciar Partida Momento a Momento
+          </button>
+        </div>
       </section>
 
       {/* Shared Figure Picker (Real Catalog + Emulated Figures) */}
@@ -850,6 +1051,99 @@ export function MatchSetupMenu({ seedUnits }: MatchSetupMenuProps) {
           ))}
         </div>
       </section>
+
+      {/* Match History Section */}
+      {matchHistory.length > 0 && (
+        <section className="rounded-2xl bg-surface-900 border border-surface-700/80 p-4 space-y-3">
+          <div className="flex items-center justify-between gap-2">
+            <h2 className="text-sm font-black text-white flex items-center gap-2">
+              <History className="w-4 h-4 text-amber-400" /> Historial de Partidas ({matchHistory.length})
+            </h2>
+            <span className="text-[11px] text-slate-400">Guardado localmente</span>
+          </div>
+          <div className="grid grid-cols-1 md:grid-cols-2 gap-2.5">
+            {matchHistory.slice(0, 8).map((rec) => (
+              <div
+                key={rec.id}
+                className="p-3 rounded-xl bg-surface-950 border border-surface-800 space-y-1.5 text-xs"
+              >
+                <div className="flex items-start justify-between gap-2">
+                  <div>
+                    <p className="font-black text-amber-300 flex items-center gap-1">
+                      <Trophy className="w-3.5 h-3.5 shrink-0" /> {rec.winnerLabel}
+                    </p>
+                    <p className="text-[10px] text-slate-400 font-mono">
+                      {new Date(rec.dateIso).toLocaleDateString('es-AR')} · {rec.pointLimit} pts ·{' '}
+                      {rec.turnsPlayed} turnos
+                    </p>
+                  </div>
+                  <button
+                    type="button"
+                    onClick={() => deleteMatchHistoryRecord(rec.id)}
+                    className="p-1 rounded-lg text-slate-500 hover:text-rose-400"
+                    title="Eliminar del historial"
+                  >
+                    <Trash2 className="w-3.5 h-3.5" />
+                  </button>
+                </div>
+                <div className="flex items-center justify-between text-[11px] font-mono bg-surface-900/90 px-2.5 py-1.5 rounded-lg border border-surface-800">
+                  <span className="text-sky-300 truncate">
+                    {rec.p1Name}: <strong>{rec.p1VP} PV</strong>
+                  </span>
+                  <span className="text-slate-500">vs</span>
+                  <span className="text-rose-300 truncate">
+                    {rec.p2Name}: <strong>{rec.p2VP} PV</strong>
+                  </span>
+                </div>
+                {rec.mvpName && (
+                  <p className="text-[11px] text-amber-200/90 flex items-center gap-1">
+                    <Star className="w-3 h-3 text-amber-400 fill-current shrink-0" />
+                    <span>
+                      <strong>MVP:</strong> {rec.mvpName}
+                      {rec.mvpReason ? ` (${rec.mvpReason})` : ''}
+                    </span>
+                  </p>
+                )}
+              </div>
+            ))}
+          </div>
+        </section>
+      )}
+
+      {/* QR Team Import Modal for Player 1 or Player 2 */}
+      {qrImportSlot && (
+        <TeamQrModal
+          mode="import"
+          onImportTeam={(decoded) => {
+            const members = decoded.members.map((m) => ({
+              ...m,
+              instanceId: `qr-${Date.now()}-${Math.random().toString(36).slice(2, 6)}`,
+            }));
+            const sideline = (decoded.sideline ?? []).map((m) => ({
+              ...m,
+              instanceId: `qr-sl-${Date.now()}-${Math.random().toString(36).slice(2, 6)}`,
+            }));
+            const equipment = (decoded.equipment ?? []).map((e) => ({ ...e }));
+            if (qrImportSlot === 'p1') {
+              setP1TeamName(decoded.name);
+              setP1Members(members);
+              setP1Sideline(sideline);
+              setP1Equipment(equipment);
+            } else {
+              setP2TeamName(decoded.name);
+              setP2Members(members);
+              setP2Sideline(sideline);
+              setP2Equipment(equipment);
+            }
+            showToast(
+              `📱 Equipo "${decoded.name}" cargado por QR en ${
+                qrImportSlot === 'p1' ? p1Name : p2Name
+              }`
+            );
+          }}
+          onClose={() => setQrImportSlot(null)}
+        />
+      )}
     </div>
   );
 }

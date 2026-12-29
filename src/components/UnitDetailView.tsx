@@ -19,6 +19,7 @@ import {
 import { TEAM_ABILITIES } from '@/data/rules-data';
 import { useApp } from '@/context/AppContext';
 import { getUnitSizeProfile } from '@/lib/size-rules';
+import { getRarityVisualStyle, getTeamAbilityBadge } from '@/lib/visual-badges';
 import { getReadableSpanishText, translateHeroClixOffline, translateImprovedCode } from '@/lib/translator';
 import { Unit } from '@/types/heroclix';
 import { FigurePhoto } from './FigurePhoto';
@@ -114,6 +115,7 @@ export function UnitDetailView({ unit }: UnitDetailViewProps) {
     .map((id) => TEAM_ABILITIES.find((ta) => ta.id === id))
     .filter(Boolean);
   const sizeProfile = getUnitSizeProfile(unit);
+  const rarityVis = getRarityVisualStyle(unit.rarity, unit.rarity === 'Prime');
 
   return (
     <div className="space-y-6">
@@ -144,8 +146,8 @@ export function UnitDetailView({ unit }: UnitDetailViewProps) {
         <div className="lg:col-span-4 space-y-4">
           <FigurePhoto unit={unit} editable className="aspect-[10/11] w-full" />
 
-          {/* Metadata Card */}
-          <div className="bg-surface-900 border border-surface-700/80 rounded-2xl p-4 space-y-3">
+          {/* Metadata Card (Collector Card Rarity Frame) */}
+          <div className={`bg-surface-900 border-2 ${rarityVis.cardBorder} ${rarityVis.cardGlow} rounded-2xl p-4 space-y-3`}>
             <div className="flex items-start justify-between gap-2">
               <div>
                 <p className="text-xs font-mono font-bold text-sky-400">
@@ -156,10 +158,27 @@ export function UnitDetailView({ unit }: UnitDetailViewProps) {
                   <p className="text-sm text-slate-400">{unit.real_name}</p>
                 )}
               </div>
-              <span className="text-xs font-bold px-2.5 py-1 rounded-lg bg-amber-500/15 border border-amber-500/40 text-amber-300 shrink-0">
-                {unit.rarity}
+              <span className={`text-xs font-black px-2.5 py-1 rounded-lg border shrink-0 ${rarityVis.badgeClass}`}>
+                {rarityVis.label}
               </span>
             </div>
+
+            {(unit.team_abilities ?? []).length > 0 && (
+              <div className="flex flex-wrap gap-1.5">
+                {unit.team_abilities.map((ta) => {
+                  const info = getTeamAbilityBadge(ta);
+                  return (
+                    <span
+                      key={`ud-ta-${ta}`}
+                      title={info.shortRule}
+                      className={`inline-flex items-center gap-1 px-2 py-0.5 rounded-full border text-[10px] font-bold ${info.pillClass}`}
+                    >
+                      {info.icon} {info.label}
+                    </span>
+                  );
+                })}
+              </div>
+            )}
 
             <p className="text-xs text-slate-400 flex flex-wrap items-center gap-2">
               <span>{unit.expansion_name}</span>
@@ -247,6 +266,46 @@ export function UnitDetailView({ unit }: UnitDetailViewProps) {
                 ))}
               </div>
             </div>
+
+            {/* Team-Up Card & Legacy Card Badge / Alternate Card Switcher */}
+            {(unit.is_team_up_card ||
+              unit.is_legacy_card ||
+              (unit.team_up_cards && unit.team_up_cards.length > 0)) && (
+              <div
+                className={`p-2.5 rounded-xl border space-y-2 text-xs ${
+                  unit.is_legacy_card
+                    ? 'bg-amber-950/45 border-amber-400/60'
+                    : 'bg-sky-950/45 border-sky-400/60'
+                }`}
+              >
+                {unit.is_legacy_card && (
+                  <p className="font-black text-amber-200">
+                    🏛️ LEGACY CARD OFICIAL — Reemplaza puntaje, keywords, traits y poderes de la figura clásica original (la vuelve legal en Modern Age mientras la expansión Legacy esté vigente; no legal en Pulp).
+                  </p>
+                )}
+                {unit.is_team_up_card && (
+                  <p className="font-black text-sky-200">
+                    🤝 CARTA TEAM-UP (Carta Alternativa Oficial) — Regla: ningún personaje de tu fuerza inicial puede compartir nombre exacto (la Sideline no cuenta).
+                  </p>
+                )}
+                {unit.team_up_cards && unit.team_up_cards.length > 0 && (
+                  <div className="flex flex-wrap items-center gap-1.5">
+                    <span className="text-[11px] font-bold text-sky-300">
+                      {unit.is_team_up_card ? 'Carta estándar:' : '🤝 Carta Team-Up disponible:'}
+                    </span>
+                    {unit.team_up_cards.map((alt) => (
+                      <Link
+                        key={alt.id}
+                        href={`/unit?id=${encodeURIComponent(alt.id)}`}
+                        className="px-2.5 py-1 rounded-lg bg-sky-500/20 hover:bg-sky-500 hover:text-slate-950 border border-sky-400/60 text-sky-100 font-black text-[11px] transition"
+                      >
+                        {unit.is_team_up_card ? 'Ver Estándar' : '🤝 Ver Team-Up'} ({alt.unit_code})
+                      </Link>
+                    ))}
+                  </div>
+                )}
+              </div>
+            )}
 
             {/* Add to Team Box */}
             {teams.length > 0 && (

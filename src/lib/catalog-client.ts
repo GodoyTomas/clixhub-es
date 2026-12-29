@@ -24,8 +24,8 @@ let inflightWebCatalog: Promise<{ expansions: Expansion[]; units: Unit[] } | nul
 
 const IDB_NAME = 'clixhub_es_cache_v1';
 const IDB_STORE = 'kv';
-const IDB_GLOBAL_KEY = 'global_units_index';
-const IDB_CATALOG_KEY = 'web_featured_catalog';
+const IDB_GLOBAL_KEY = 'global_units_index_v3';
+const IDB_CATALOG_KEY = 'web_featured_catalog_v3';
 const IDB_TTL_MS = 12 * 60 * 60 * 1000;
 let inflightWebAll: Promise<Unit[]> | null = null;
 
@@ -192,7 +192,13 @@ export async function clientFetchUnitsByExpansion(setId: string): Promise<Unit[]
     );
     if (data?.unit_list) {
       const units = data.unit_list
-        .filter((u) => !u.type || u.type === 'character')
+        .filter(
+          (u) =>
+            !u.type ||
+            u.type === 'character' ||
+            u.type === 'alternate_card' ||
+            u.type === 'legacy_card'
+        )
         .map((item) => normalizeHcListItem(item, data.name ?? key.toUpperCase()));
       memSetUnits.set(key, units);
       return units;
