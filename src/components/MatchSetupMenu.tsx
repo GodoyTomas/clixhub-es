@@ -1,6 +1,6 @@
 'use client';
 
-import React, { useEffect, useMemo, useState } from 'react';
+import React, { useEffect, useMemo, useRef, useState } from 'react';
 import Link from 'next/link';
 import {
   CheckCircle2,
@@ -23,7 +23,8 @@ import {
   POINT_LIMIT_OPTIONS,
   rollMultiDice,
 } from '@/lib/match-rules';
-import { TeamMember, Unit } from '@/types/heroclix';
+import { TeamEquipment, TeamMember, Unit } from '@/types/heroclix';
+import { FigureThumbnail } from './FigureThumbnail';
 
 interface MatchSetupMenuProps {
   seedUnits: Unit[];
@@ -47,7 +48,7 @@ function unitToMember(unit: Unit, pointIdx = 0): TeamMember {
 }
 
 export function MatchSetupMenu({ seedUnits }: MatchSetupMenuProps) {
-  const { teams, customUnits, startTwoPlayerMatch, showToast } = useApp();
+  const { hydrated, teams, customUnits, customPhotos, startTwoPlayerMatch, showToast } = useApp();
 
   const [pointLimit, setPointLimit] = useState<number>(300);
   const [customPointsMode, setCustomPointsMode] = useState<boolean>(false);
@@ -59,17 +60,48 @@ export function MatchSetupMenu({ seedUnits }: MatchSetupMenuProps) {
   const [p1Members, setP1Members] = useState<TeamMember[]>(() =>
     teams[0]?.members.map((m) => ({ ...m })) ?? []
   );
+  const [p1Sideline, setP1Sideline] = useState<TeamMember[]>(() =>
+    teams[0]?.sideline?.map((m) => ({ ...m })) ?? []
+  );
+  const [p1Equipment, setP1Equipment] = useState<TeamEquipment[]>(() =>
+    teams[0]?.equipment?.map((e) => ({ ...e })) ?? []
+  );
 
   const [p2Name, setP2Name] = useState('Jugador 2');
   const [p2TeamName, setP2TeamName] = useState(teams[1]?.name ?? 'Equipo Jugador 2');
   const [p2Members, setP2Members] = useState<TeamMember[]>(() =>
     teams[1]?.members.map((m) => ({ ...m })) ?? []
   );
+  const [p2Sideline, setP2Sideline] = useState<TeamMember[]>(() =>
+    teams[1]?.sideline?.map((m) => ({ ...m })) ?? []
+  );
+  const [p2Equipment, setP2Equipment] = useState<TeamEquipment[]>(() =>
+    teams[1]?.equipment?.map((e) => ({ ...e })) ?? []
+  );
+
+  const syncedSavedTeamsRef = useRef(false);
+  useEffect(() => {
+    if (!hydrated || syncedSavedTeamsRef.current) return;
+    syncedSavedTeamsRef.current = true;
+    if (teams[0]) {
+      setP1TeamName(teams[0].name);
+      setP1Members(teams[0].members.map((m) => ({ ...m })));
+      setP1Sideline((teams[0].sideline ?? []).map((m) => ({ ...m })));
+      setP1Equipment((teams[0].equipment ?? []).map((e) => ({ ...e })));
+    }
+    if (teams[1]) {
+      setP2TeamName(teams[1].name);
+      setP2Members(teams[1].members.map((m) => ({ ...m })));
+      setP2Sideline((teams[1].sideline ?? []).map((m) => ({ ...m })));
+      setP2Equipment((teams[1].equipment ?? []).map((e) => ({ ...e })));
+    }
+  }, [hydrated, teams]);
 
   const [startingPlayer, setStartingPlayer] = useState<'p1' | 'p2'>('p1');
   const [initResult, setInitResult] = useState<string | null>(null);
 
   const [targetSlot, setTargetSlot] = useState<'p1' | 'p2'>('p1');
+  const [addTargetKind, setAddTargetKind] = useState<'main' | 'sideline'>('main');
   const [query, setQuery] = useState('');
   const [onlyCustom, setOnlyCustom] = useState(false);
   const [featured, setFeatured] = useState<Unit[]>(seedUnits);
@@ -131,20 +163,43 @@ export function MatchSetupMenu({ seedUnits }: MatchSetupMenuProps) {
       .slice(0, 40);
   }, [customUnits, remoteUnits, featured, onlyCustom, query]);
 
-  const p1Points = p1Members.reduce((s, m) => s + m.selectedPoints, 0);
-  const p2Points = p2Members.reduce((s, m) => s + m.selectedPoints, 0);
+  const p1Points =
+    p1Members.reduce((s, m) => s + m.selectedPoints, 0) +
+    p1Equipment.reduce((s, e) => s + (e.freeCost ? 0 : e.points), 0);
+  const p2Points =
+    p2Members.reduce((s, m) => s + m.selectedPoints, 0) +
+    p2Equipment.reduce((s, e) => s + (e.freeCost ? 0 : e.points), 0);
   const p1Theme = useMemo(() => calculateThemeTeam(p1Members, pointLimit), [p1Members, pointLimit]);
   const p2Theme = useMemo(() => calculateThemeTeam(p2Members, pointLimit), [p2Members, pointLimit]);
 
   const handleLoadSavedTeam = (player: 'p1' | 'p2', teamId: string) => {
     const found = teams.find((t) => t.id === teamId);
     if (!found) return;
+    const idMap = new Map<string, string>();
+    const clonedMembers = found.members.map((m) => {
+      const nextId = `${player}-${Date.now()}-${m.instanceId}`;
+      idMap.set(m.instanceId, nextId);
+      return { ...m, instanceId: nextId };
+    });
+    const clonedSideline = (found.sideline ?? []).map((m) => ({
+      ...m,
+      instanceId: `${player}-sl-${Date.now()}-${m.instanceId}`,
+    }));
+    const clonedEquip = (found.equipment ?? []).map((e) => ({
+      ...e,
+      id: `${player}-eq-${Date.now()}-${e.id}`,
+      assignedToInstanceId: e.assignedToInstanceId ? idMap.get(e.assignedToInstanceId) : undefined,
+    }));
     if (player === 'p1') {
       setP1TeamName(found.name);
-      setP1Members(found.members.map((m) => ({ ...m, instanceId: `p1-${Date.now()}-${m.instanceId}` })));
+      setP1Members(clonedMembers);
+      setP1Sideline(clonedSideline);
+      setP1Equipment(clonedEquip);
     } else {
       setP2TeamName(found.name);
-      setP2Members(found.members.map((m) => ({ ...m, instanceId: `p2-${Date.now()}-${m.instanceId}` })));
+      setP2Members(clonedMembers);
+      setP2Sideline(clonedSideline);
+      setP2Equipment(clonedEquip);
     }
     showToast(`Equipo "${found.name}" cargado en ${player === 'p1' ? p1Name : p2Name}`);
   };
@@ -164,6 +219,14 @@ export function MatchSetupMenu({ seedUnits }: MatchSetupMenuProps) {
   const handleAddUnit = (unit: Unit, pointIdx: number) => {
     setKnownUnits((prev) => (prev[unit.id] ? prev : { ...prev, [unit.id]: unit }));
     const member = unitToMember(unit, pointIdx);
+    if (addTargetKind === 'sideline') {
+      if (targetSlot === 'p1') setP1Sideline((prev) => [...prev, member]);
+      else setP2Sideline((prev) => [...prev, member]);
+      showToast(
+        `🔄 ${unit.name} agregado a Sideline (0 pts) de ${targetSlot === 'p1' ? p1Name : p2Name}`
+      );
+      return;
+    }
     if (targetSlot === 'p1') {
       setP1Members((prev) => [...prev, member]);
     } else {
@@ -231,9 +294,13 @@ export function MatchSetupMenu({ seedUnits }: MatchSetupMenuProps) {
       player1Name: p1Name,
       player1TeamName: p1TeamName,
       player1Members: p1Members,
+      player1Sideline: p1Sideline,
+      player1Equipment: p1Equipment,
       player2Name: p2Name,
       player2TeamName: p2TeamName,
       player2Members: p2Members,
+      player2Sideline: p2Sideline,
+      player2Equipment: p2Equipment,
       pointLimit,
       startingPlayerId: startingPlayer,
       timerMinutes,
@@ -332,6 +399,9 @@ export function MatchSetupMenu({ seedUnits }: MatchSetupMenuProps) {
               setTeamName: setP1TeamName,
               members: p1Members,
               setMembers: setP1Members,
+              sideline: p1Sideline,
+              setSideline: setP1Sideline,
+              equipment: p1Equipment,
               points: p1Points,
               theme: p1Theme,
               border: 'border-sky-500/40',
@@ -345,6 +415,9 @@ export function MatchSetupMenu({ seedUnits }: MatchSetupMenuProps) {
               setTeamName: setP2TeamName,
               members: p2Members,
               setMembers: setP2Members,
+              sideline: p2Sideline,
+              setSideline: setP2Sideline,
+              equipment: p2Equipment,
               points: p2Points,
               theme: p2Theme,
               border: 'border-rose-500/40',
@@ -410,7 +483,10 @@ export function MatchSetupMenu({ seedUnits }: MatchSetupMenuProps) {
               {pl.members.length > 0 && (
                 <button
                   type="button"
-                  onClick={() => pl.setMembers([])}
+                  onClick={() => {
+                    pl.setMembers([]);
+                    pl.setSideline([]);
+                  }}
                   className="px-2.5 py-1.5 rounded-xl bg-surface-800 hover:bg-rose-950 text-slate-400 hover:text-rose-300 text-xs font-bold"
                 >
                   Vaciar
@@ -456,13 +532,21 @@ export function MatchSetupMenu({ seedUnits }: MatchSetupMenuProps) {
                   return (
                     <div
                       key={m.instanceId}
-                      className="flex items-center justify-between gap-2 px-2.5 py-1.5 rounded-xl bg-surface-950 border border-surface-800 text-xs"
+                      className="flex items-center justify-between gap-2.5 px-2.5 py-2 rounded-xl bg-surface-950 border border-surface-800 text-xs"
                     >
-                      <div className="min-w-0">
-                        <p className="font-bold text-white truncate">{m.name}</p>
-                        <p className="text-[10px] text-slate-400 font-mono">
-                          {m.unitCode} · Línea inicial C{m.startingClick}
-                        </p>
+                      <div className="flex items-center gap-2.5 min-w-0">
+                        <FigureThumbnail
+                          src={customPhotos[m.unitId] || m.imageUrl || catalogUnit?.image_url}
+                          name={m.name}
+                          code={m.unitCode}
+                          size="sm"
+                        />
+                        <div className="min-w-0">
+                          <p className="font-bold text-white truncate">{m.name}</p>
+                          <p className="text-[10px] text-slate-400 font-mono">
+                            {m.unitCode} · Línea inicial C{m.startingClick}
+                          </p>
+                        </div>
                       </div>
                       <div className="flex items-center gap-2 shrink-0">
                         {hasMultiLines && catalogUnit ? (
@@ -506,6 +590,62 @@ export function MatchSetupMenu({ seedUnits }: MatchSetupMenuProps) {
                     </div>
                   );
                 })}
+              </div>
+            )}
+
+            {/* Loaded Sideline (0 pts) & Equipment Badges */}
+            {(pl.sideline.length > 0 || pl.equipment.length > 0) && (
+              <div className="pt-2 border-t border-surface-800 space-y-1.5 text-[11px]">
+                {pl.sideline.length > 0 && (
+                  <div className="space-y-1">
+                    <span className="font-black uppercase text-[10px] text-indigo-300">
+                      🔄 Sideline ({pl.sideline.length} · 0 pts):
+                    </span>
+                    <div className="flex flex-wrap gap-1">
+                      {pl.sideline.map((sl) => (
+                        <span
+                          key={sl.instanceId}
+                          className="inline-flex items-center gap-1 px-2 py-0.5 rounded-lg bg-indigo-500/15 border border-indigo-400/40 text-indigo-200 font-bold"
+                        >
+                          <FigureThumbnail
+                            src={customPhotos[sl.unitId] || sl.imageUrl}
+                            name={sl.name}
+                            code={sl.unitCode}
+                            size="xs"
+                          />
+                          {sl.name}
+                          <button
+                            type="button"
+                            onClick={(e) => {
+                              e.stopPropagation();
+                              pl.setSideline((prev) =>
+                                prev.filter((x) => x.instanceId !== sl.instanceId)
+                              );
+                            }}
+                            className="text-indigo-300 hover:text-rose-300 ml-0.5"
+                          >
+                            ×
+                          </button>
+                        </span>
+                      ))}
+                    </div>
+                  </div>
+                )}
+                {pl.equipment.length > 0 && (
+                  <div className="flex flex-wrap items-center gap-1">
+                    <span className="font-black uppercase text-[10px] text-amber-300">
+                      🎒 Equipo ({pl.equipment.length}):
+                    </span>
+                    {pl.equipment.map((eq) => (
+                      <span
+                        key={eq.id}
+                        className="px-2 py-0.5 rounded-md bg-amber-500/15 border border-amber-400/40 text-amber-200 font-bold"
+                      >
+                        {eq.name} ({eq.freeCost ? '0 pts' : `${eq.points} pts`})
+                      </span>
+                    ))}
+                  </div>
+                )}
               </div>
             )}
           </section>
@@ -598,6 +738,30 @@ export function MatchSetupMenu({ seedUnits }: MatchSetupMenuProps) {
             >
               + {p2Name}
             </button>
+            <div className="flex items-center gap-1 pl-1 border-l border-surface-700">
+              <button
+                type="button"
+                onClick={() => setAddTargetKind('main')}
+                className={`px-2 py-1 rounded-lg text-[11px] font-bold border ${
+                  addTargetKind === 'main'
+                    ? 'bg-emerald-500/20 border-emerald-400 text-emerald-200'
+                    : 'bg-surface-950 border-surface-700 text-slate-400'
+                }`}
+              >
+                Fuerza
+              </button>
+              <button
+                type="button"
+                onClick={() => setAddTargetKind('sideline')}
+                className={`px-2 py-1 rounded-lg text-[11px] font-bold border ${
+                  addTargetKind === 'sideline'
+                    ? 'bg-indigo-500/25 border-indigo-400 text-indigo-200'
+                    : 'bg-surface-950 border-surface-700 text-slate-400'
+                }`}
+              >
+                🔄 Sideline (0 pts)
+              </button>
+            </div>
           </div>
 
           <div className="flex items-center gap-2">
@@ -635,24 +799,32 @@ export function MatchSetupMenu({ seedUnits }: MatchSetupMenuProps) {
           )}
         </div>
 
-        <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 gap-2 max-h-80 overflow-y-auto pr-1">
+        <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 gap-2.5 max-h-96 overflow-y-auto pr-1">
           {pickerUnits.map((u) => (
             <div
               key={u.id}
-              className="p-2.5 rounded-xl bg-surface-950 border border-surface-800 flex items-center justify-between gap-2"
+              className="p-2.5 rounded-xl bg-surface-950 border border-surface-800 hover:border-sky-500/40 transition flex items-center justify-between gap-2.5"
             >
-              <div className="min-w-0">
-                <p className="font-bold text-xs text-white truncate flex items-center gap-1">
-                  {u.is_custom && (
-                    <span className="text-[9px] px-1 py-0.5 rounded bg-purple-500/25 text-purple-200 font-black">
-                      EMU
-                    </span>
-                  )}
-                  <span className="truncate">{u.name}</span>
-                </p>
-                <p className="text-[10px] text-slate-400 truncate">
-                  {u.unit_code} · {u.keywords.slice(0, 2).join(', ')}
-                </p>
+              <div className="flex items-center gap-2.5 min-w-0">
+                <FigureThumbnail
+                  src={customPhotos[u.id] || u.image_url}
+                  name={u.name}
+                  code={u.unit_code}
+                  size="md"
+                />
+                <div className="min-w-0">
+                  <p className="font-bold text-xs text-white truncate flex items-center gap-1">
+                    {u.is_custom && (
+                      <span className="text-[9px] px-1 py-0.5 rounded bg-purple-500/25 text-purple-200 font-black">
+                        EMU
+                      </span>
+                    )}
+                    <span className="truncate">{u.name}</span>
+                  </p>
+                  <p className="text-[10px] text-slate-400 truncate">
+                    {u.unit_code} · {u.keywords.slice(0, 2).join(', ')}
+                  </p>
+                </div>
               </div>
               <div className="flex flex-wrap gap-1 shrink-0 justify-end">
                 {u.point_values.map((pts, idx) => {

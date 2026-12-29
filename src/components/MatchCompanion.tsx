@@ -21,7 +21,9 @@ import {
   Lock,
   MapPin,
   Package,
+  RefreshCw,
   RotateCcw,
+  ScrollText,
   Shield,
   SkipForward,
   Skull,
@@ -39,7 +41,18 @@ import {
 } from 'lucide-react';
 import { PAC_POWERS, POWER_COLOR_STYLES, SLOT_LABELS_ES } from '@/data/pac-powers';
 import { useApp } from '@/context/AppContext';
-import { clientFetchUnitDetail, clientSearchGlobalUnits } from '@/lib/catalog-client';
+import {
+  clientFetchUnitDetail,
+  clientFetchUnitsByExpansion,
+  clientSearchGlobalUnits,
+} from '@/lib/catalog-client';
+import {
+  detectSpecialMechanics,
+  GeneratorMechanic,
+  KoInheritanceMechanic,
+  SidelineSwapMechanic,
+} from '@/lib/special-mechanics';
+import { getReadableSpanishText } from '@/lib/translator';
 import {
   applyClearingPhase,
   applyDamageWithStopRule,
@@ -51,16 +64,21 @@ import {
   getActivePowerIds,
   getAvailableUnitActions,
   getEffectiveCombatStats,
+  getMaxClickNumber,
+  getPreviousValidClick,
   rollDie,
 } from '@/lib/match-rules';
 import {
   EquippedItem,
+  InheritedAbility,
   MatchLogEntry,
   MatchPhase,
   MatchPlayerState,
   MatchStatModifiers,
   MatchUnitState,
   PowerSlot,
+  TeamEquipment,
+  TeamMember,
   Unit,
 } from '@/types/heroclix';
 import { InteractiveDial } from './InteractiveDial';
@@ -68,6 +86,7 @@ import { DiceRoller, HeroClixDieFace } from './DiceRoller';
 import { MatchSetupMenu } from './MatchSetupMenu';
 import { AiJudgeChat } from './AiJudgeChat';
 import { MatchTimer } from './MatchTimer';
+import { FigureThumbnail } from './FigureThumbnail';
 
 interface MatchCompanionProps {
   units: Unit[];
@@ -100,6 +119,12 @@ function combineUnitModifiers(mu: MatchUnitState): MatchStatModifiers {
     attack += item.modifiers?.attack ?? 0;
     defense += item.modifiers?.defense ?? 0;
     damage += item.modifiers?.damage ?? 0;
+  }
+  for (const inh of mu.inheritedAbilities ?? []) {
+    speed += inh.statBonus?.speed ?? 0;
+    attack += inh.statBonus?.attack ?? 0;
+    defense += inh.statBonus?.defense ?? 0;
+    damage += inh.statBonus?.damage ?? 0;
   }
   return { speed, attack, defense, damage };
 }
@@ -188,6 +213,7 @@ export function MatchCompanion({ units }: MatchCompanionProps) {
     updateMatchSession,
     clearMatchSession,
     customUnits,
+    customPhotos,
     getLocalUnit,
     offlineUnitCache,
     cacheUnitOffline,
@@ -221,6 +247,24 @@ export function MatchCompanion({ units }: MatchCompanionProps) {
   const [customEquipEffect, setCustomEquipEffect] = useState<string>('');
   const [customEquipSlot, setCustomEquipSlot] = useState<PowerSlot | 'none'>('damage');
   const [customEquipDelta, setCustomEquipDelta] = useState<number>(1);
+
+  // Special Mechanics UI states (Sideline Swap / Generators / KO Inheritance / Counters)
+  const [swapModalState, setSwapModalState] = useState<{
+    mu: MatchUnitState;
+    ownerId: 'p1' | 'p2';
+    mechanic: SidelineSwapMechanic;
+  } | null>(null);
+  const [swapExtraCandidates, setSwapExtraCandidates] = useState<Unit[]>([]);
+  const [loadingSwapCandidates, setLoadingSwapCandidates] = useState(false);
+  const [koInheritancePrompt, setKoInheritancePrompt] = useState<{
+    fallenUnit: MatchUnitState;
+    ownerId: 'p1' | 'p2';
+    mechanic: KoInheritanceMechanic;
+  } | null>(null);
+  const [spawningGenId, setSpawningGenId] = useState<string | null>(null);
+  const [customCounterName, setCustomCounterName] = useState('');
+  const [customBystName, setCustomBystName] = useState('');
+  const [customBystStats, setCustomBystStats] = useState({ speed: 6, attack: 10, defense: 17, damage: 2 });
 
   const [addUnitModalFor, setAddUnitModalFor] = useState<'p1' | 'p2' | null>(null);
   const [modalQuery, setModalQuery] = useState('');
@@ -549,13 +593,13 @@ export function MatchCompanion({ units }: MatchCompanionProps) {
   const actionLimit = baseActions + (hasLeadershipActive ? 1 : 0);
   const actionsUsed = matchSession.actionsUsedThisTurn ?? 0;
 
-  // Victory points: KO'd units of P2 count for P1, and KO'd units of P1 count for P2!
+  // Victory points: KO'd units of P2 count for P1, and KO'd units of P1 count for P2 (generated/bystanders = 0 PV)!
   const p1VP =
     p1.manualVictoryPoints +
-    p2.units.filter((u) => u.isKO).reduce((s, u) => s + u.points, 0);
+    p2.units.filter((u) => u.isKO && !u.isGenerated).reduce((s, u) => s + u.points, 0);
   const p2VP =
     p2.manualVictoryPoints +
-    p1.units.filter((u) => u.isKO).reduce((s, u) => s + u.points, 0);
+    p1.units.filter((u) => u.isKO && !u.isGenerated).reduce((s, u) => s + u.points, 0);
 
   // Resolve currently inspected/selected unit (guaranteed to exist in either player!)
   const allUnitsFlat = [...activePlayer.units, ...opponentPlayer.units];
@@ -588,6 +632,7 @@ export function MatchCompanion({ units }: MatchCompanionProps) {
   const contextualActions =
     activeUnitCatalog && validSelectedUnit && isSelectedOwnedByActivePlayer
       ? getAvailableUnitActions(activeUnitCatalog, validSelectedUnit, {
+          phase: currentPhase,
           actionsUsed,
           actionLimit,
           hasLivingEnemies: opponentPlayer.units.some((u) => !u.isKO),
@@ -599,6 +644,587 @@ export function MatchCompanion({ units }: MatchCompanionProps) {
 
   const availableActions = contextualActions.filter((a) => a.canExecute);
   const blockedActions = contextualActions.filter((a) => !a.canExecute);
+
+  const getMatchUnitPhoto = (mu: MatchUnitState): string | undefined =>
+    customPhotos[mu.unitId] || mu.imageUrl || unitMap.get(mu.unitId)?.image_url;
+
+  const getMatchUnitCode = (mu: MatchUnitState): string =>
+    mu.unitCode || unitMap.get(mu.unitId)?.unit_code || '';
+
+  // Detect special mechanics on selected unit + beginning-of-turn sideline swap units (e.g. Return of Bruce Wayne)
+  const selectedMechanics = activeUnitCatalog ? detectSpecialMechanics(activeUnitCatalog) : null;
+  const beginningSwapUnits = activePlayer.units
+    .filter((mu) => !mu.isKO)
+    .map((mu) => {
+      const cat = unitMap.get(mu.unitId);
+      const mech = cat ? detectSpecialMechanics(cat).sidelineSwap : null;
+      return mech && mech.timing === 'beginning' ? { mu, mechanic: mech } : null;
+    })
+    .filter((x): x is { mu: MatchUnitState; mechanic: SidelineSwapMechanic } => Boolean(x));
+
+  // Trigger KO Inheritance (Fight for Gotham City) & Ally KO Counters (Sgt. Rock Formidable Resolve)
+  const triggerPostKoEffects = (fallenUnit: MatchUnitState) => {
+    const ownerId: 'p1' | 'p2' = p1.units.some((u) => u.instanceId === fallenUnit.instanceId)
+      ? 'p1'
+      : 'p2';
+    const owner = ownerId === 'p1' ? p1 : p2;
+    const fallenCat = unitMap.get(fallenUnit.unitId);
+    const survivors = owner.units.filter((u) => !u.isKO && u.instanceId !== fallenUnit.instanceId);
+
+    // 1. Check Formidable Resolve / KO-prevention reminder on the fallen unit itself
+    const fallenCounters = fallenUnit.counters ?? [];
+    const formidableToken = fallenCounters.find(
+      (c) => /formidable resolve/i.test(c.name) && c.count > 0
+    );
+    if (formidableToken && fallenCat && detectSpecialMechanics(fallenCat).koCounterTriggers.some((t) => t.preventsFirstKO)) {
+      showToast(
+        `🛡️ ¡Ojo! ${fallenUnit.name} tiene ${formidableToken.count} token(s) Formidable Resolve: puede evitar su 1er KO curando ${formidableToken.count} clic(s)!`
+      );
+    }
+
+    // 2. Check Inherited Technique / KO Inheritance
+    if (fallenCat && survivors.length > 0) {
+      const inh = detectSpecialMechanics(fallenCat).koInheritance;
+      if (inh) {
+        setKoInheritancePrompt({ fallenUnit, ownerId, mechanic: inh });
+        showToast(`📜 ¡Herencia al KO! Elegí quién hereda ${inh.traitName} de ${fallenUnit.name}`);
+      }
+    }
+
+    // 3. Auto-grant Ally KO Counters (e.g., Formidable Resolve to Sgt. Rock / Easy Company Soldiers when a Soldier falls!)
+    const fallenKws = (fallenCat?.keywords ?? []).map((k) => k.toLowerCase());
+    const counterRecipients: Array<{ instanceId: string; name: string; counterName: string }> = [];
+    for (const ally of survivors) {
+      const allyCat = unitMap.get(ally.unitId);
+      if (!allyCat) continue;
+      const triggers = detectSpecialMechanics(allyCat).koCounterTriggers;
+      for (const trig of triggers) {
+        if (!trig.triggerKeyword || fallenKws.includes(trig.triggerKeyword.toLowerCase())) {
+          counterRecipients.push({
+            instanceId: ally.instanceId,
+            name: ally.name,
+            counterName: trig.counterName,
+          });
+        }
+      }
+    }
+    if (counterRecipients.length > 0) {
+      mutateMatch(
+        (c1, c2) => {
+          const applyCounter = (u: MatchUnitState) => {
+            const matches = counterRecipients.filter((r) => r.instanceId === u.instanceId);
+            if (matches.length === 0) return u;
+            const nextCounters = [...(u.counters ?? [])];
+            for (const m of matches) {
+              const idx = nextCounters.findIndex((c) => c.name === m.counterName);
+              if (idx >= 0) nextCounters[idx] = { ...nextCounters[idx], count: nextCounters[idx].count + 1 };
+              else nextCounters.push({ name: m.counterName, count: 1 });
+            }
+            return { ...u, counters: nextCounters };
+          };
+          return {
+            p1: { ...c1, units: c1.units.map(applyCounter) },
+            p2: { ...c2, units: c2.units.map(applyCounter) },
+          };
+        },
+        {
+          category: 'power',
+          message: `🎖️ Trigger por aliado KO (${fallenUnit.name}): ${counterRecipients
+            .map((r) => `${r.name} ganó +1 ${r.counterName}`)
+            .join(', ')}.`,
+        }
+      );
+    }
+  };
+
+  // Update a named counter (+/-) on any unit
+  const adjustSpecialCounter = (mu: MatchUnitState, counterName: string, delta: number) => {
+    const clean = counterName.trim();
+    if (!clean) return;
+    updateUnitInAnyPlayer(
+      mu.instanceId,
+      (u) => {
+        const cur = [...(u.counters ?? [])];
+        const idx = cur.findIndex((c) => c.name.toLowerCase() === clean.toLowerCase());
+        if (idx >= 0) {
+          const nextCount = Math.max(0, cur[idx].count + delta);
+          if (nextCount === 0) cur.splice(idx, 1);
+          else cur[idx] = { ...cur[idx], count: nextCount };
+        } else if (delta > 0) {
+          cur.push({ name: clean, count: delta });
+        }
+        return { ...u, counters: cur };
+      },
+      {
+        log: {
+          category: 'token',
+          message: `🎖️ ${mu.name}: ${delta > 0 ? `+${delta}` : delta} token "${clean}".`,
+        },
+      }
+    );
+  };
+
+  // Apply Inherited Ability onto chosen surviving ally (e.g. Fight for Gotham City Inherited Technique)
+  const handleApplyInheritance = (
+    targetAlly: MatchUnitState,
+    fallenUnit: MatchUnitState,
+    powers: Array<{ powerName: string; description: string; slot?: PowerSlot }>
+  ) => {
+    const additions: InheritedAbility[] = powers.map((p, idx) => ({
+      id: `inh-${Date.now()}-${idx}`,
+      sourceName: fallenUnit.name,
+      sourceUnitId: fallenUnit.unitId,
+      powerName: p.powerName,
+      description: p.description,
+      slot: p.slot,
+    }));
+    updateUnitInAnyPlayer(
+      targetAlly.instanceId,
+      (u) => ({
+        ...u,
+        inheritedAbilities: [...(u.inheritedAbilities ?? []), ...additions],
+      }),
+      {
+        log: {
+          category: 'power',
+          message: `📜 Herencia al KO: ${targetAlly.name} heredó de ${fallenUnit.name}: ${powers
+            .map((p) => p.powerName)
+            .join(', ')}.`,
+        },
+      }
+    );
+    setKoInheritancePrompt(null);
+    showToast(`📜 ${targetAlly.name} heredó ${powers.map((p) => p.powerName).join(', ')}`);
+  };
+
+  // Open Sideline Swap modal (Return of Bruce Wayne / Shifting Focus / Alter Ego)
+  const openSidelineSwapModal = (mu: MatchUnitState, mechanic: SidelineSwapMechanic) => {
+    const ownerId: 'p1' | 'p2' = p1.units.some((u) => u.instanceId === mu.instanceId) ? 'p1' : 'p2';
+    setSwapExtraCandidates([]);
+    setSwapModalState({ mu, ownerId, mechanic });
+  };
+
+  const handleFetchSwapCandidatesFromSet = async (mechanic: SidelineSwapMechanic) => {
+    setLoadingSwapCandidates(true);
+    try {
+      const setId = mechanic.suggestedSetId || 'mot';
+      const setUnits = await clientFetchUnitsByExpansion(setId);
+      const q = (mechanic.suggestedNameQuery || '').toLowerCase();
+      const filtered = q
+        ? setUnits.filter((u) => u.name.toLowerCase().includes(q))
+        : setUnits;
+      setSwapExtraCandidates(filtered);
+      showToast(`Cargados ${filtered.length} candidatos de ${setId.toUpperCase()}`);
+    } catch {
+      showToast('No se pudieron cargar los candidatos del set');
+    } finally {
+      setLoadingSwapCandidates(false);
+    }
+  };
+
+  // Execute Sideline Swap (replaces figure on SAME click number, preserves tokens & equipment, puts outgoing into Sideline!)
+  const handleExecuteSidelineSwap = async (
+    outgoingMu: MatchUnitState,
+    ownerId: 'p1' | 'p2',
+    incoming: { unitId: string; name: string; unitCode?: string; imageUrl?: string; points: number; startingClick: number; sidelineInstanceId?: string }
+  ) => {
+    let fullUnit = unitMap.get(incoming.unitId) ?? null;
+    if (!fullUnit || fullUnit.dial.length === 0) {
+      fullUnit = await clientFetchUnitDetail(incoming.unitId).catch(() => null);
+      if (fullUnit) {
+        setDetailedUnits((prev) => ({ ...prev, [fullUnit!.id]: fullUnit! }));
+        cacheUnitOffline(fullUnit);
+      }
+    }
+
+    const targetClick =
+      fullUnit && fullUnit.dial.length > 0
+        ? fullUnit.dial.some((d) => d.click === outgoingMu.currentClick)
+          ? outgoingMu.currentClick
+          : fullUnit.dial[fullUnit.dial.length - 1].click
+        : outgoingMu.currentClick;
+
+    const outgoingCat = unitMap.get(outgoingMu.unitId);
+    const outgoingAsSideline: TeamMember = {
+      instanceId: `sl-back-${Date.now()}-${outgoingMu.unitId}`,
+      unitId: outgoingMu.unitId,
+      unitCode: outgoingMu.unitCode || outgoingCat?.unit_code || outgoingMu.unitId,
+      name: outgoingMu.name,
+      expansionCode: outgoingCat?.expansion_code || '',
+      imageUrl: outgoingMu.imageUrl || outgoingCat?.image_url || '',
+      selectedPoints: outgoingMu.points,
+      startingClick: outgoingMu.startingClick,
+      keywords: outgoingCat?.keywords ?? [],
+      teamAbilities: outgoingCat?.team_abilities ?? [],
+    };
+
+    const powersNote = fullUnit
+      ? describeClickPowersSummary(fullUnit, targetClick, outgoingMu.outwittedSlots).join(', ')
+      : '';
+
+    mutateMatch(
+      (c1, c2) => {
+        const swapInPlayer = (pl: MatchPlayerState): MatchPlayerState => {
+          if (pl.id !== ownerId) return pl;
+          const nextUnits = pl.units.map((u) =>
+            u.instanceId === outgoingMu.instanceId
+              ? {
+                  ...u,
+                  unitId: incoming.unitId,
+                  unitCode: incoming.unitCode || fullUnit?.unit_code,
+                  imageUrl: incoming.imageUrl || fullUnit?.image_url,
+                  name: incoming.name,
+                  currentClick: targetClick,
+                  usedFreePowersThisTurn: Array.from(
+                    new Set([...(u.usedFreePowersThisTurn ?? []), 'sideline_swap'])
+                  ),
+                }
+              : u
+          );
+          const filteredSideline = (pl.sideline ?? []).filter(
+            (s) =>
+              s.instanceId !== incoming.sidelineInstanceId &&
+              s.unitId !== incoming.unitId
+          );
+          const alreadyHasOutgoing = filteredSideline.some((s) => s.unitId === outgoingMu.unitId);
+          return {
+            ...pl,
+            units: nextUnits,
+            sideline: alreadyHasOutgoing
+              ? filteredSideline
+              : [outgoingAsSideline, ...filteredSideline],
+          };
+        };
+        return { p1: swapInPlayer(c1), p2: swapInPlayer(c2) };
+      },
+      {
+        category: 'power',
+        message: `🔄 Cambio de Sideline: ${outgoingMu.name} (${outgoingMu.unitCode ?? outgoingMu.unitId}) → ${incoming.name} (${incoming.unitCode ?? incoming.unitId}) en Clic #${targetClick} (conserva ${outgoingMu.actionTokens} ficha/s)${
+          powersNote ? ` · Poderes: ${powersNote}` : ''
+        }.`,
+      }
+    );
+
+    setSwapModalState(null);
+    showToast(`🔄 Reemplazado por ${incoming.name} en Clic #${targetClick}`);
+  };
+
+  // Spawn Generated Character or Bystander (Sgt. Rock -> Easy Company Soldier C5, Morlun -> Bora & Brix / Daemos / Solus!)
+  const handleSpawnGeneratedUnit = async (
+    sourceMu: MatchUnitState,
+    gen: GeneratorMechanic,
+    opts?: { spendTwoCountersName?: string; freeOverride?: boolean }
+  ) => {
+    const ownerId: 'p1' | 'p2' = p1.units.some((u) => u.instanceId === sourceMu.instanceId)
+      ? 'p1'
+      : 'p2';
+    const owner = ownerId === 'p1' ? p1 : p2;
+
+    if (ownerId !== activePlayerId) {
+      showToast(`Solo podés generar unidades durante el turno de ${owner.name}`);
+      return;
+    }
+
+    const usesPowerCost = gen.actionKind === 'POWER' && !opts?.freeOverride && !opts?.spendTwoCountersName;
+    if (usesPowerCost) {
+      if (currentPhase !== 'actions') {
+        showToast('Fuera de momento: este generador es acción POWER (solo en Fase 2 · Acciones)');
+        return;
+      }
+      if (sourceMu.actionTokens >= 2) {
+        showToast(`${sourceMu.name} tiene 2 fichas (agotada) y no puede ejecutar POWER`);
+        return;
+      }
+      if (actionsUsed >= actionLimit) {
+        showToast(`Alcanzaste el límite de ${actionLimit} acciones en este turno`);
+        return;
+      }
+    } else if (currentPhase === 'clearing') {
+      showToast('No se generan unidades durante la Fase 3 (Clearing)');
+      return;
+    }
+
+    if (gen.oncePerTurn && !opts?.spendTwoCountersName && sourceMu.usedFreePowersThisTurn?.includes(`gen:${gen.sourcePowerName}`)) {
+      showToast(`Regla "una vez por turno": ${sourceMu.name} ya generó un bystander este turno.`);
+      return;
+    }
+
+    // Respect [MAX 1] if applicable
+    if (gen.maxOnMap) {
+      const existingAlive = owner.units.filter(
+        (u) =>
+          !u.isKO &&
+          ((gen.targetUnitId && u.unitId === gen.targetUnitId) ||
+            u.name.toLowerCase() === gen.name.toLowerCase())
+      ).length;
+      if (existingAlive >= gen.maxOnMap) {
+        showToast(`⚠️ Regla MAX ${gen.maxOnMap}: ya tenés ${gen.name} vivo en el mapa.`);
+        return;
+      }
+    }
+
+    setSpawningGenId(gen.id);
+    try {
+      let spawnedUnit: Unit | null = gen.bystanderUnit ?? null;
+      if (!spawnedUnit && gen.targetUnitId) {
+        spawnedUnit = unitMap.get(gen.targetUnitId) ?? null;
+        if (!spawnedUnit || spawnedUnit.dial.length === 0) {
+          spawnedUnit = await clientFetchUnitDetail(gen.targetUnitId).catch(() => null);
+        }
+      }
+
+      const sourceCat = unitMap.get(sourceMu.unitId);
+
+      if (!spawnedUnit) {
+        // Fallback synthetic 1-click bystander unit so it is always immediately playable!
+        const synthId = `byst-${gen.id}-${Date.now()}`;
+        spawnedUnit = {
+          id: synthId,
+          unit_code: 'BYST',
+          unit_type: 'bystander',
+          expansion_id: 'custom',
+          expansion_code: 'BYST',
+          expansion_name: `Generado por ${sourceMu.name}`,
+          collector_number: 'BT',
+          name: gen.name,
+          universe: 'Other',
+          rarity: 'Common',
+          point_values: [0],
+          starting_lines: [1],
+          range: 0,
+          targets: 1,
+          base_size: 'single',
+          combat_symbols: { speed: 'boot', attack: 'fist', defense: 'indomitable', damage: 'starburst' },
+          keywords: sourceCat?.keywords ?? [],
+          team_abilities: [],
+          traits: [],
+          special_powers: [],
+          dial: [
+            {
+              click: 1,
+              speed: { value: 6, color: 'none' },
+              attack: { value: 10, color: 'none' },
+              defense: { value: 17, color: 'none' },
+              damage: { value: 2, color: 'none' },
+            },
+          ],
+          formats: ['Modern', 'Silver', 'Golden', 'Pulp'],
+          image_url: '',
+          is_custom: true,
+          updated_at: '2026-01-01',
+        };
+      } else if (
+        gen.kind !== 'unit_reference' &&
+        spawnedUnit.keywords.length === 0 &&
+        (sourceCat?.keywords?.length ?? 0) > 0
+      ) {
+        // 2026 Comprehensive Rule: generated bystanders inherit the generator's keywords!
+        spawnedUnit = { ...spawnedUnit, keywords: [...(sourceCat?.keywords ?? [])] };
+      }
+
+      // Store in local detailedUnits map so dial/stats/powers/photo render right away!
+      setDetailedUnits((prev) => ({ ...prev, [spawnedUnit!.id]: spawnedUnit! }));
+      if (!spawnedUnit.is_custom) {
+        cacheUnitOffline(spawnedUnit);
+      }
+
+      const existingCopies = owner.units.filter((u) => u.unitId === spawnedUnit!.id).length;
+      const displayName =
+        existingCopies > 0 && !gen.maxOnMap
+          ? `${spawnedUnit.name} #${existingCopies + 1}`
+          : spawnedUnit.name;
+
+      const startClick =
+        spawnedUnit.dial.some((d) => d.click === gen.startingClick)
+          ? gen.startingClick
+          : spawnedUnit.dial[0]?.click ?? 1;
+
+      const newMatchUnit: MatchUnitState = {
+        instanceId: `gen-${ownerId}-${Date.now()}-${Math.random().toString(36).slice(2, 5)}`,
+        unitId: spawnedUnit.id,
+        unitCode: spawnedUnit.unit_code,
+        imageUrl: spawnedUnit.image_url,
+        name: displayName,
+        points: gen.scoresVP ? spawnedUnit.point_values[0] ?? 0 : 0,
+        startingClick: startClick,
+        currentClick: startClick,
+        actionTokens: 0,
+        actedThisTurn: false,
+        usedFreePowersThisTurn: [],
+        isKO: false,
+        isGenerated: !gen.scoresVP,
+        isBystander: gen.kind !== 'unit_reference',
+        generatedBy: sourceMu.name,
+        modifiers: { ...EMPTY_MODIFIERS },
+        outwittedSlots: [],
+        inHindering: false,
+      };
+
+      mutateMatch(
+        (c1, c2) => {
+          const updateSourceAndAdd = (pl: MatchPlayerState): MatchPlayerState => {
+            if (pl.id !== ownerId) return pl;
+            const nextUnits = pl.units.map((u) => {
+              if (u.instanceId !== sourceMu.instanceId) return u;
+              const nextTokens = usesPowerCost
+                ? (Math.min(2, u.actionTokens + 1) as 0 | 1 | 2)
+                : u.actionTokens;
+              let nextCounters = u.counters;
+              if (opts?.spendTwoCountersName) {
+                nextCounters = (u.counters ?? [])
+                  .map((c) =>
+                    c.name.toLowerCase() === opts.spendTwoCountersName!.toLowerCase()
+                      ? { ...c, count: Math.max(0, c.count - 2) }
+                      : c
+                  )
+                  .filter((c) => c.count > 0);
+              }
+              return {
+                ...u,
+                actionTokens: nextTokens,
+                actedThisTurn: usesPowerCost ? true : u.actedThisTurn,
+                counters: nextCounters,
+                usedFreePowersThisTurn: gen.oncePerTurn
+                  ? Array.from(
+                      new Set([...(u.usedFreePowersThisTurn ?? []), `gen:${gen.sourcePowerName}`])
+                    )
+                  : u.usedFreePowersThisTurn,
+              };
+            });
+            return { ...pl, units: [...nextUnits, newMatchUnit] };
+          };
+          return {
+            p1: updateSourceAndAdd(c1),
+            p2: updateSourceAndAdd(c2),
+            actionsUsedDelta: usesPowerCost ? 1 : 0,
+          };
+        },
+        {
+          category: 'power',
+          message: `✨ ${sourceMu.name} generó a ${displayName} en Clic #${startClick} (${
+            gen.scoresVP ? `${newMatchUnit.points} pts` : '0 PV al quedar KO'
+          }${usesPowerCost ? ' · POWER +1 ficha' : opts?.spendTwoCountersName ? ` · gastó 2 ${opts.spendTwoCountersName}` : ''}).`,
+        }
+      );
+      showToast(
+        `✨ Generado: ${displayName} (Clic #${startClick} · 0 PV${
+          usesPowerCost ? ' · +1 ficha' : ''
+        })`
+      );
+    } finally {
+      setSpawningGenId(null);
+    }
+  };
+
+  // Spawn a completely custom bystander token on demand
+  const handleSpawnCustomBystander = (ownerId: 'p1' | 'p2') => {
+    const cleanName = customBystName.trim();
+    if (!cleanName) return;
+    const synthId = `custom-byst-${Date.now()}`;
+    const synthUnit: Unit = {
+      id: synthId,
+      unit_code: 'BYST',
+      unit_type: 'bystander',
+      expansion_id: 'custom',
+      expansion_code: 'BYST',
+      expansion_name: 'Bystander de Partida',
+      collector_number: 'BT',
+      name: cleanName,
+      universe: 'Other',
+      rarity: 'Common',
+      point_values: [0],
+      starting_lines: [1],
+      range: 0,
+      targets: 1,
+      base_size: 'single',
+      combat_symbols: { speed: 'boot', attack: 'fist', defense: 'indomitable', damage: 'starburst' },
+      keywords: [],
+      team_abilities: [],
+      traits: [],
+      special_powers: [],
+      dial: [
+        {
+          click: 1,
+          speed: { value: customBystStats.speed, color: 'none' },
+          attack: { value: customBystStats.attack, color: 'none' },
+          defense: { value: customBystStats.defense, color: 'none' },
+          damage: { value: customBystStats.damage, color: 'none' },
+        },
+      ],
+      formats: ['Modern', 'Silver', 'Golden', 'Pulp'],
+      image_url: '',
+      is_custom: true,
+      updated_at: '2026-01-01',
+    };
+    setDetailedUnits((prev) => ({ ...prev, [synthId]: synthUnit }));
+    const newMatchUnit: MatchUnitState = {
+      instanceId: `cb-${ownerId}-${Date.now()}`,
+      unitId: synthId,
+      unitCode: 'BYST',
+      name: cleanName,
+      points: 0,
+      startingClick: 1,
+      currentClick: 1,
+      actionTokens: 0,
+      actedThisTurn: false,
+      usedFreePowersThisTurn: [],
+      isKO: false,
+      isGenerated: true,
+      isBystander: true,
+      modifiers: { ...EMPTY_MODIFIERS },
+      outwittedSlots: [],
+      inHindering: false,
+    };
+    mutateMatch(
+      (c1, c2) => ({
+        p1: ownerId === 'p1' ? { ...c1, units: [...c1.units, newMatchUnit] } : c1,
+        p2: ownerId === 'p2' ? { ...c2, units: [...c2.units, newMatchUnit] } : c2,
+      }),
+      {
+        category: 'power',
+        message: `✨ Bystander generado: ${cleanName} (${customBystStats.speed}/${customBystStats.attack}/${customBystStats.defense}/${customBystStats.damage} · 0 PV).`,
+      }
+    );
+    setCustomBystName('');
+    showToast(`✨ Bystander "${cleanName}" agregado al tablero`);
+  };
+
+  // Equip an unassigned Team Builder equipment item onto a figure in-match
+  const handleEquipFromTeamReserve = (mu: MatchUnitState, eq: TeamEquipment) => {
+    const ownerId: 'p1' | 'p2' = p1.units.some((u) => u.instanceId === mu.instanceId) ? 'p1' : 'p2';
+    const newItem: EquippedItem = {
+      id: `eq-res-${eq.id}-${Date.now()}`,
+      unitId: eq.unitId,
+      name: eq.name,
+      effect: eq.effect,
+      points: eq.freeCost ? 0 : eq.points,
+      freeCost: eq.freeCost,
+      imageUrl: eq.imageUrl,
+      modifiers: eq.modifiers,
+    };
+    mutateMatch(
+      (c1, c2) => {
+        const apply = (pl: MatchPlayerState): MatchPlayerState => {
+          if (pl.id !== ownerId) return pl;
+          return {
+            ...pl,
+            teamEquipment: (pl.teamEquipment ?? []).filter((x) => x.id !== eq.id),
+            units: pl.units.map((u) =>
+              u.instanceId === mu.instanceId
+                ? { ...u, equippedItems: [...(u.equippedItems ?? []), newItem] }
+                : u
+            ),
+          };
+        };
+        return { p1: apply(c1), p2: apply(c2) };
+      },
+      {
+        category: 'power',
+        message: `🎒 ${mu.name} equipó "${eq.name}" desde la reserva del equipo.`,
+      }
+    );
+    showToast(`🎒 ${mu.name} equipó ${eq.name}`);
+  };
 
   // Determine match winner & summary for End-of-Match modal
   const p1AllKO = p1.units.length > 0 && p1.units.every((u) => u.isKO);
@@ -772,37 +1398,71 @@ export function MatchCompanion({ units }: MatchCompanionProps) {
     );
   };
 
-  // Direct click / damage controls with STOP protection, power announcements & KO equipment drop
+  // Direct click / damage controls with STOP protection, power announcements, KO equipment drop & KO triggers
   const setUnitClick = (mu: MatchUnitState, nextClick: number, maxClicks: number) => {
-    const isKO = nextClick > maxClicks;
     const cat = unitMap.get(mu.unitId);
+    const isKO =
+      cat && cat.dial.length > 0
+        ? !cat.dial.some((d) => d.click === nextClick)
+        : nextClick > maxClicks;
+    const becameKO = !mu.isKO && isKO;
     const powersNote =
       !isKO && cat ? describeClickPowersSummary(cat, nextClick, mu.outwittedSlots).join(', ') : '';
     const droppedItems = isKO ? mu.equippedItems ?? [] : [];
     const dropMsg =
       droppedItems.length > 0
-        ? ` 🎒 Soltó en el mapa: ${droppedItems.map((i) => i.name).join(', ')} (Regla 2026).`
+        ? ` 🎒 Soltó en el mapa: ${droppedItems.map((i) => i.name).join(', ')} (Regla 2026 · disponible para equipar).`
         : '';
+    const vpLabel = mu.isGenerated || mu.points === 0 ? '0 PV · generado' : `${mu.points} PV para el rival`;
+    const returnedReserve: TeamEquipment[] = droppedItems.map((i) => ({
+      id: `ko-drop-${Date.now()}-${i.id}`,
+      unitId: i.unitId,
+      name: i.name,
+      points: i.points ?? 0,
+      freeCost: true,
+      effect: i.effect,
+      imageUrl: i.imageUrl,
+      modifiers: i.modifiers,
+    }));
 
-    updateUnitInAnyPlayer(
-      mu.instanceId,
-      (u) => ({
-        ...u,
-        currentClick: nextClick,
-        isKO,
-        equippedItems: isKO ? [] : u.equippedItems,
-      }),
+    mutateMatch(
+      (c1, c2) => {
+        const ownerIsP1 = c1.units.some((u) => u.instanceId === mu.instanceId);
+        const patchUnit = (u: MatchUnitState) =>
+          u.instanceId === mu.instanceId
+            ? { ...u, currentClick: nextClick, isKO, equippedItems: isKO ? [] : u.equippedItems }
+            : u;
+        return {
+          p1: {
+            ...c1,
+            units: c1.units.map(patchUnit),
+            teamEquipment:
+              ownerIsP1 && returnedReserve.length > 0
+                ? [...(c1.teamEquipment ?? []), ...returnedReserve]
+                : c1.teamEquipment,
+          },
+          p2: {
+            ...c2,
+            units: c2.units.map(patchUnit),
+            teamEquipment:
+              !ownerIsP1 && returnedReserve.length > 0
+                ? [...(c2.teamEquipment ?? []), ...returnedReserve]
+                : c2.teamEquipment,
+          },
+        };
+      },
       {
-        log: {
-          category: isKO ? 'ko' : 'damage',
-          message: isKO
-            ? `💀 ${mu.name} quedó en KO (${mu.points} PV para el rival).${dropMsg}`
-            : `${mu.name} pasó al clic ${nextClick}/${maxClicks}${
-                powersNote ? ` · Poderes activos: ${powersNote}` : ''
-              }.`,
-        },
+        category: isKO ? 'ko' : 'damage',
+        message: isKO
+          ? `💀 ${mu.name} quedó en KO (${vpLabel}).${dropMsg}`
+          : `${mu.name} pasó al clic ${nextClick}${
+              powersNote ? ` · Poderes activos: ${powersNote}` : ''
+            }.`,
       }
     );
+    if (becameKO) {
+      triggerPostKoEffects(mu);
+    }
     if (!isKO && powersNote && nextClick !== mu.currentClick) {
       showToast(`${mu.name} C${nextClick}: ${powersNote}`);
     } else if (isKO && dropMsg) {
@@ -828,32 +1488,62 @@ export function MatchCompanion({ units }: MatchCompanionProps) {
     const droppedItems = isKO ? mu.equippedItems ?? [] : [];
     const dropMsg =
       droppedItems.length > 0
-        ? ` 🎒 Soltó en el mapa: ${droppedItems.map((i) => i.name).join(', ')} (Regla 2026).`
+        ? ` 🎒 Soltó en el mapa: ${droppedItems.map((i) => i.name).join(', ')} (Regla 2026 · disponible para equipar).`
         : '';
+    const vpText = mu.isGenerated || mu.points === 0 ? '0 PV' : `+${mu.points} PV`;
+    const returnedReserve: TeamEquipment[] = droppedItems.map((i) => ({
+      id: `ko-drop-${Date.now()}-${i.id}`,
+      unitId: i.unitId,
+      name: i.name,
+      points: i.points ?? 0,
+      freeCost: true,
+      effect: i.effect,
+      imageUrl: i.imageUrl,
+      modifiers: i.modifiers,
+    }));
 
-    updateUnitInAnyPlayer(
-      mu.instanceId,
-      (u) => ({
-        ...u,
-        currentClick: nextClick,
-        isKO,
-        equippedItems: isKO ? [] : u.equippedItems,
-      }),
+    mutateMatch(
+      (c1, c2) => {
+        const ownerIsP1 = c1.units.some((u) => u.instanceId === mu.instanceId);
+        const patchUnit = (u: MatchUnitState) =>
+          u.instanceId === mu.instanceId
+            ? { ...u, currentClick: nextClick, isKO, equippedItems: isKO ? [] : u.equippedItems }
+            : u;
+        return {
+          p1: {
+            ...c1,
+            units: c1.units.map(patchUnit),
+            teamEquipment:
+              ownerIsP1 && returnedReserve.length > 0
+                ? [...(c1.teamEquipment ?? []), ...returnedReserve]
+                : c1.teamEquipment,
+          },
+          p2: {
+            ...c2,
+            units: c2.units.map(patchUnit),
+            teamEquipment:
+              !ownerIsP1 && returnedReserve.length > 0
+                ? [...(c2.teamEquipment ?? []), ...returnedReserve]
+                : c2.teamEquipment,
+          },
+        };
+      },
       {
-        log: {
-          category: isKO ? 'ko' : 'damage',
-          message: isKO
-            ? `💀 ${mu.name} recibió ${amount} daño${reason ? ` (${reason})` : ''} → ¡KO! (+${mu.points} PV).${dropMsg}`
-            : hitStopClick !== null
-            ? `🛑 ${mu.name} recibió ${amount} daño${reason ? ` (${reason})` : ''} → ¡FRENO EN STOP (Clic ${hitStopClick})! Poderes: ${powersNote}`
-            : `${mu.name} recibió ${amount} daño${reason ? ` (${reason})` : ''} → Clic ${nextClick}/${cat.dial.length} · Poderes: ${powersNote}`,
-        },
+        category: isKO ? 'ko' : 'damage',
+        message: isKO
+          ? `💀 ${mu.name} recibió ${amount} daño${reason ? ` (${reason})` : ''} → ¡KO! (${vpText}).${dropMsg}`
+          : hitStopClick !== null
+          ? `🛑 ${mu.name} recibió ${amount} daño${reason ? ` (${reason})` : ''} → ¡FRENO EN STOP (Clic ${hitStopClick})! Poderes: ${powersNote}`
+          : `${mu.name} recibió ${amount} daño${reason ? ` (${reason})` : ''} → Clic ${nextClick} · Poderes: ${powersNote}`,
       }
     );
+    if (isKO) {
+      triggerPostKoEffects(mu);
+    }
     if (hitStopClick !== null) {
       showToast(`🛑 ¡STOP clic ${hitStopClick} en ${mu.name}! (${powersNote})`);
     } else if (isKO) {
-      showToast(`💀 ¡${mu.name} KO! +${mu.points} PV${droppedItems.length ? ' (soltó equipo)' : ''}`);
+      showToast(`💀 ¡${mu.name} KO! (${vpText})${droppedItems.length ? ' · soltó equipo' : ''}`);
     } else if (powersNote) {
       showToast(`${mu.name} → C${nextClick}: ${powersNote}`);
     }
@@ -909,12 +1599,13 @@ export function MatchCompanion({ units }: MatchCompanionProps) {
     );
   };
 
-  // External / Map healing (works even to revive from KO if a special map effect revives)
+  // External / Map healing (works even on sparse dials like mot012 and revives from KO safely!)
   const handleExternalHeal = (mu: MatchUnitState, healClicks: number, reason: string) => {
     const cat = unitMap.get(mu.unitId);
     if (!cat || !cat.dial.length) return;
-    const baseClick = mu.isKO ? cat.dial.length + 1 : mu.currentClick;
-    const nextClick = Math.max(1, baseClick - healClicks);
+    const maxClickNum = getMaxClickNumber(cat.dial);
+    const baseClick = mu.isKO ? maxClickNum + 1 : mu.currentClick;
+    const nextClick = getPreviousValidClick(cat.dial, baseClick, healClicks);
     const powersNote = describeClickPowersSummary(cat, nextClick, mu.outwittedSlots).join(', ');
     updateUnitInAnyPlayer(
       mu.instanceId,
@@ -922,18 +1613,19 @@ export function MatchCompanion({ units }: MatchCompanionProps) {
       {
         log: {
           category: 'power',
-          message: `💚 Curación (${reason}): ${mu.name} curó ${healClicks} clic(s) → Clic ${nextClick}/${cat.dial.length} · Poderes: ${powersNote}`,
+          message: `💚 Curación (${reason}): ${mu.name} curó ${healClicks} clic(s) → Clic ${nextClick}/${maxClickNum} · Poderes: ${powersNote}`,
         },
       }
     );
     showToast(`💚 ${mu.name} curó a C${nextClick}: ${powersNote}`);
   };
 
-  // Equip / Unequip Map Objects (2026 Rules)
+  // Equip / Unequip Map Objects (2026 Rules: warns if equipping >1, drops unequipped back onto map reserve!)
   const handleEquipItem = (
     mu: MatchUnitState,
     item: Omit<EquippedItem, 'id'>
   ) => {
+    const alreadyEquippedCount = mu.equippedItems?.length ?? 0;
     const newItem: EquippedItem = {
       id: `eq-${Date.now()}-${Math.random().toString(36).slice(2, 5)}`,
       ...item,
@@ -954,31 +1646,58 @@ export function MatchCompanion({ units }: MatchCompanionProps) {
         },
       }
     );
-    showToast(`🎒 ${mu.name} equipó ${item.name}`);
+    showToast(
+      alreadyEquippedCount >= 1
+        ? `⚠️ ${mu.name} equipó ${item.name} (Regla 2026: normalmente 1 equipo a la vez; soltá el anterior si reemplaza)`
+        : `🎒 ${mu.name} equipó ${item.name}`
+    );
   };
 
   const handleUnequipItem = (mu: MatchUnitState, itemId: string) => {
     const target = (mu.equippedItems ?? []).find((i) => i.id === itemId);
     if (!target) return;
-    updateUnitInAnyPlayer(
-      mu.instanceId,
-      (u) => ({
-        ...u,
-        equippedItems: (u.equippedItems ?? []).filter((i) => i.id !== itemId),
-      }),
+    const ownerId: 'p1' | 'p2' = p1.units.some((u) => u.instanceId === mu.instanceId) ? 'p1' : 'p2';
+    const returnedToMap: TeamEquipment = {
+      id: `drop-${Date.now()}-${target.id}`,
+      unitId: target.unitId,
+      name: target.name,
+      points: target.points ?? 0,
+      freeCost: true,
+      effect: target.effect,
+      imageUrl: target.imageUrl,
+      modifiers: target.modifiers,
+    };
+    mutateMatch(
+      (c1, c2) => {
+        const drop = (pl: MatchPlayerState): MatchPlayerState => {
+          if (pl.id !== ownerId) return pl;
+          return {
+            ...pl,
+            teamEquipment: [...(pl.teamEquipment ?? []), returnedToMap],
+            units: pl.units.map((u) =>
+              u.instanceId === mu.instanceId
+                ? { ...u, equippedItems: (u.equippedItems ?? []).filter((i) => i.id !== itemId) }
+                : u
+            ),
+          };
+        };
+        return { p1: drop(c1), p2: drop(c2) };
+      },
       {
-        log: {
-          category: 'power',
-          message: `📦 ${mu.name} soltó "${target.name}" en el mapa (Regla 2026: Unequip deja el objeto en el mapa, no lo destruye).`,
-        },
+        category: 'power',
+        message: `📦 ${mu.name} soltó "${target.name}" en el mapa (Regla 2026: quedó en la reserva del mapa para que otra figura lo levante).`,
       }
     );
-    showToast(`📦 ${target.name} soltado en el mapa`);
+    showToast(`📦 ${target.name} soltado en el mapa (disponible para equipar)`);
   };
 
   // Execute Contextual Action from Dial!
   const handleSelectAction = (action: ContextualUnitAction) => {
-    if (!validSelectedUnit || !activeUnitCatalog) return;
+    if (!validSelectedUnit || !activeUnitCatalog || !action.canExecute) return;
+    if (pendingAttack && !pendingAttack.applied) {
+      showToast('Resolvé primero el ataque en curso antes de iniciar otra acción');
+      return;
+    }
     setPendingAttack(null);
 
     if (action.id === 'leadership') {
@@ -1021,7 +1740,11 @@ export function MatchCompanion({ units }: MatchCompanionProps) {
         return;
       }
 
-      if (action.id.startsWith('special:') || action.id.startsWith('trait:')) {
+      if (
+        action.id.startsWith('special:') ||
+        action.id.startsWith('trait:') ||
+        action.id.startsWith('inherited:')
+      ) {
         let rollSummary = '';
         if (action.rollHint === 'coin') {
           const c = flipCoin();
@@ -1667,6 +2390,8 @@ export function MatchCompanion({ units }: MatchCompanionProps) {
     const newUnit: MatchUnitState = {
       instanceId: `${playerId}-${Date.now()}-${Math.random().toString(36).slice(2, 5)}`,
       unitId: unit.id,
+      unitCode: unit.unit_code,
+      imageUrl: unit.image_url,
       name: unit.name,
       points: pts,
       startingClick: startClick,
@@ -1746,7 +2471,9 @@ export function MatchCompanion({ units }: MatchCompanionProps) {
 
   const pendingBeginningCount =
     leadershipUnits.filter((u) => !u.usedFreePowersThisTurn?.includes('leadership')).length +
-    willpowerUnits.filter((u) => !u.usedFreePowersThisTurn?.includes('willpower')).length;
+    willpowerUnits.filter((u) => !u.usedFreePowersThisTurn?.includes('willpower')).length +
+    beginningSwapUnits.filter(({ mu }) => !mu.usedFreePowersThisTurn?.includes('sideline_swap'))
+      .length;
   const readyActiveUnits = activePlayer.units.filter((u) => !u.isKO && u.actionTokens < 2);
   const actionsRemaining = Math.max(0, actionLimit - actionsUsed);
   const clearingReadyUnits = activePlayer.units.filter(
@@ -1947,156 +2674,460 @@ export function MatchCompanion({ units }: MatchCompanionProps) {
           </div>
         )}
 
-        <div className="p-3 rounded-xl bg-gradient-to-r from-sky-950/60 via-surface-950 to-indigo-950/50 border border-sky-500/35 flex flex-wrap items-center justify-between gap-2 text-xs">
-          <div className="flex items-start gap-2 min-w-0 flex-1">
-            <Compass className="w-4 h-4 text-sky-400 shrink-0 mt-0.5" />
-            <div className="space-y-0.5">
-              <p className="font-black text-sky-200 uppercase text-[10px] tracking-wider">
-                Guía Momento a Momento · {activePlayer.pointLimit} pts ({baseActions} acc base
-                {hasLeadershipActive ? ' + 1 Liderazgo' : ''})
-              </p>
-              <p className="text-slate-200 leading-snug">{guideMessage}</p>
+        {/* Friendly Interactive Turn-by-Turn Assistant */}
+        <div className="p-3.5 sm:p-4 rounded-2xl bg-gradient-to-br from-sky-950/60 via-surface-950 to-indigo-950/50 border border-sky-500/40 space-y-3">
+          <div className="flex flex-wrap items-center justify-between gap-2">
+            <div className="flex items-start gap-2.5 min-w-0 flex-1">
+              <div className="w-8 h-8 rounded-xl bg-sky-500/20 border border-sky-400/50 flex items-center justify-center shrink-0 mt-0.5">
+                <Compass className="w-4 h-4 text-sky-300" />
+              </div>
+              <div className="space-y-0.5">
+                <p className="font-black text-sky-200 uppercase text-[10px] tracking-wider">
+                  Asistente de Turno · {activePlayer.name} ·{' '}
+                  {currentPhase === 'beginning'
+                    ? 'Paso 1 de 3: Inicio de Turno'
+                    : currentPhase === 'actions'
+                    ? `Paso 2 de 3: Acciones (${actionsRemaining} restante${actionsRemaining === 1 ? '' : 's'})`
+                    : 'Paso 3 de 3: Clearing y Cambio de Turno'}
+                </p>
+                <p className="text-xs sm:text-sm text-white font-semibold leading-snug">
+                  {guideMessage}
+                </p>
+              </div>
+            </div>
+
+            <div className="flex items-center gap-1.5 shrink-0">
+              {activePlayer.ttpcTotal > 0 && (
+                <span className="px-2.5 py-1 rounded-lg bg-purple-500/15 border border-purple-400/40 text-purple-200 font-mono font-bold text-[11px]">
+                  TTPC: {Math.max(0, activePlayer.ttpcTotal - activePlayer.ttpcUsed)}/{activePlayer.ttpcTotal}
+                </span>
+              )}
+              {currentPhase === 'beginning' && (
+                <button
+                  type="button"
+                  onClick={() => mutateMatch(() => ({ nextPhase: 'actions' }))}
+                  className="px-3 py-1.5 rounded-xl bg-sky-500 hover:bg-sky-400 text-slate-950 text-xs font-black transition"
+                >
+                  Ir a Acciones →
+                </button>
+              )}
+              {currentPhase === 'actions' && (
+                <button
+                  type="button"
+                  onClick={() => mutateMatch(() => ({ nextPhase: 'clearing' }))}
+                  className={`px-3 py-1.5 rounded-xl text-xs font-black transition ${
+                    actionsRemaining === 0 || readyActiveUnits.length === 0
+                      ? 'bg-emerald-500 hover:bg-emerald-400 text-slate-950 shadow-lg shadow-emerald-500/20'
+                      : 'bg-surface-800 hover:bg-surface-700 text-slate-200 border border-surface-700'
+                  }`}
+                >
+                  Ir a Clearing →
+                </button>
+              )}
             </div>
           </div>
-          {activePlayer.ttpcTotal > 0 && (
-            <span className="px-2.5 py-1 rounded-lg bg-purple-500/15 border border-purple-400/40 text-purple-200 font-mono font-bold text-[11px] shrink-0">
-              TTPC: {Math.max(0, activePlayer.ttpcTotal - activePlayer.ttpcUsed)}/{activePlayer.ttpcTotal}
-            </span>
-          )}
-        </div>
 
-        {/* Phase 1 Banner: Beginning of Turn (Leadership & Willpower triggers!) */}
-        {currentPhase === 'beginning' && (
-          <div className="p-3.5 rounded-xl bg-surface-950 border border-emerald-500/35 space-y-3">
-            <div className="flex flex-wrap items-center justify-between gap-2">
-              <p className="text-xs font-black uppercase text-emerald-300 flex items-center gap-1.5">
-                <Crown className="w-4 h-4" /> Inicio de Turno de {activePlayer.name}
-              </p>
-              <button
-                type="button"
-                onClick={() => mutateMatch(() => ({ nextPhase: 'actions' }))}
-                className="px-3 py-1 rounded-lg bg-sky-500 text-slate-950 text-xs font-black"
-              >
-                Ir a Fase de Acciones →
-              </button>
-            </div>
-
-            {leadershipUnits.length === 0 && willpowerUnits.length === 0 ? (
-              <p className="text-xs text-slate-400">
-                Ninguna figura activa tiene Liderazgo ni Fuerza de Voluntad con fichas pendientes en
-                su clic actual. Avanzá a la Fase de Acciones.
-              </p>
-            ) : (
-              <div className="flex flex-wrap gap-2">
-                {leadershipUnits.map((lu) => {
-                  const used = lu.usedFreePowersThisTurn?.includes('leadership');
-                  return (
-                    <button
-                      key={`lead-${lu.instanceId}`}
-                      type="button"
-                      disabled={used}
-                      onClick={() => handleRunLeadership(lu)}
-                      className="px-3 py-2 rounded-xl bg-emerald-500/20 hover:bg-emerald-500/35 disabled:opacity-45 border border-emerald-400/60 text-emerald-200 text-xs font-bold flex items-center gap-1.5"
-                    >
-                      <Crown className="w-3.5 h-3.5" />
-                      {used
-                        ? `Liderazgo ejecutado (${lu.name})`
-                        : `Ejecutar Liderazgo: ${lu.name} (1d6)`}
-                    </button>
-                  );
-                })}
-                {willpowerUnits.map((wu) => {
-                  const used = wu.usedFreePowersThisTurn?.includes('willpower');
-                  return (
-                    <button
-                      key={`wp-${wu.instanceId}`}
-                      type="button"
-                      disabled={used}
-                      onClick={() => handleRunWillpower(wu)}
-                      className="px-3 py-2 rounded-xl bg-amber-500/20 hover:bg-amber-500/35 disabled:opacity-45 border border-amber-400/60 text-amber-200 text-xs font-bold flex items-center gap-1.5"
-                    >
-                      <Sparkles className="w-3.5 h-3.5" />
-                      {used
-                        ? `Willpower lanzada (${wu.name})`
-                        : `Willpower: ${wu.name} (${wu.actionTokens} ficha/s · 1d6)`}
-                    </button>
-                  );
-                })}
-              </div>
-            )}
-
-            {/* Leadership 5-6 Ally Token Removal Picker */}
-            {leadershipSuccessUnitId && (
-              <div className="p-2.5 rounded-xl bg-emerald-950/50 border border-emerald-400/60 space-y-2">
-                <div className="flex items-center justify-between">
-                  <span className="text-xs font-bold text-emerald-200">
-                    ¡Liderazgo exitoso (5-6)! Elegí un aliado con fichas para limpiarle 1 token:
+          {/* Phase 1 Interactive Cards with Figure Photos (Leadership, Willpower & Sideline Swap like Return of Bruce Wayne!) */}
+          {currentPhase === 'beginning' && (
+            <div className="pt-2 border-t border-surface-800/80 space-y-2.5">
+              {leadershipUnits.length === 0 &&
+              willpowerUnits.length === 0 &&
+              beginningSwapUnits.length === 0 ? (
+                <div className="flex flex-wrap items-center justify-between gap-2 p-2.5 rounded-xl bg-emerald-500/10 border border-emerald-500/30 text-xs text-emerald-200">
+                  <span>
+                    ✅ Ninguna figura de <strong>{activePlayer.name}</strong> tiene Liderazgo, Willpower ni cambio de Sideline pendientes en su clic actual. ¡Ya podés jugar tus acciones!
                   </span>
                   <button
                     type="button"
-                    onClick={() => setLeadershipSuccessUnitId(null)}
-                    className="text-slate-400 hover:text-white"
+                    onClick={() => mutateMatch(() => ({ nextPhase: 'actions' }))}
+                    className="px-3.5 py-1.5 rounded-xl bg-emerald-500 hover:bg-emerald-400 text-slate-950 font-black shrink-0"
                   >
-                    <X className="w-4 h-4" />
+                    Empezar Acciones ({actionLimit}) →
                   </button>
                 </div>
-                <div className="flex flex-wrap gap-1.5">
-                  {activePlayer.units
-                    .filter(
-                      (a) =>
-                        !a.isKO &&
-                        a.actionTokens > 0 &&
-                        a.instanceId !== leadershipSuccessUnitId
-                    )
-                    .map((ally) => (
-                      <button
-                        key={ally.instanceId}
-                        type="button"
-                        onClick={() => handleLeadershipRemoveToken(ally)}
-                        className="px-2.5 py-1.5 rounded-lg bg-emerald-500 text-slate-950 text-xs font-black"
+              ) : (
+                <div className="grid grid-cols-1 sm:grid-cols-2 gap-2">
+                  {beginningSwapUnits.map(({ mu, mechanic }) => {
+                    const used = mu.usedFreePowersThisTurn?.includes('sideline_swap');
+                    return (
+                      <div
+                        key={`swap-${mu.instanceId}`}
+                        className="p-2.5 rounded-xl bg-surface-900/90 border border-indigo-400/50 flex flex-wrap items-center justify-between gap-2"
                       >
-                        -1 ficha a {ally.name} ({ally.points} pts · {ally.actionTokens}T)
-                      </button>
-                    ))}
-                  {activePlayer.units.filter(
-                    (a) => !a.isKO && a.actionTokens > 0 && a.instanceId !== leadershipSuccessUnitId
-                  ).length === 0 && (
-                    <span className="text-xs text-slate-300">
-                      Ningún aliado tiene fichas de acción ahora mismo.
+                        <div className="flex items-center gap-2 min-w-0">
+                          <FigureThumbnail
+                            src={getMatchUnitPhoto(mu)}
+                            name={mu.name}
+                            code={getMatchUnitCode(mu)}
+                            size="sm"
+                          />
+                          <div className="min-w-0">
+                            <p className="font-black text-xs text-white truncate">{mu.name} (C{mu.currentClick})</p>
+                            <p className="text-[11px] text-indigo-300 truncate">
+                              🔄 {mechanic.traitName}
+                            </p>
+                          </div>
+                        </div>
+                        <div className="flex items-center gap-1.5 shrink-0">
+                          <button
+                            type="button"
+                            disabled={used}
+                            onClick={() => openSidelineSwapModal(mu, mechanic)}
+                            className="px-2.5 py-1.5 rounded-xl bg-indigo-500 hover:bg-indigo-400 disabled:opacity-45 text-white text-xs font-black"
+                          >
+                            {used ? 'Usado ✓' : '🔄 Cambiar'}
+                          </button>
+                          {mechanic.canHealAlternative && (
+                            <button
+                              type="button"
+                              disabled={used || mu.currentClick <= 1}
+                              onClick={() => {
+                                updateUnitInAnyPlayer(mu.instanceId, (u) => ({
+                                  ...u,
+                                  usedFreePowersThisTurn: Array.from(
+                                    new Set([...(u.usedFreePowersThisTurn ?? []), 'sideline_swap'])
+                                  ),
+                                }));
+                                handleExternalHeal(mu, 1, mechanic.traitName);
+                              }}
+                              className="px-2.5 py-1.5 rounded-xl bg-emerald-500/20 hover:bg-emerald-500/35 disabled:opacity-40 border border-emerald-400/50 text-emerald-200 text-xs font-black"
+                            >
+                              💚 Curar 1
+                            </button>
+                          )}
+                        </div>
+                      </div>
+                    );
+                  })}
+                  {leadershipUnits.map((lu) => {
+                    const used = lu.usedFreePowersThisTurn?.includes('leadership');
+                    return (
+                      <div
+                        key={`lead-${lu.instanceId}`}
+                        className="p-2.5 rounded-xl bg-surface-900/90 border border-emerald-500/40 flex items-center justify-between gap-2.5"
+                      >
+                        <div className="flex items-center gap-2 min-w-0">
+                          <FigureThumbnail
+                            src={getMatchUnitPhoto(lu)}
+                            name={lu.name}
+                            code={getMatchUnitCode(lu)}
+                            size="sm"
+                          />
+                          <div className="min-w-0">
+                            <p className="font-black text-xs text-white truncate">{lu.name}</p>
+                            <p className="text-[11px] text-emerald-300 flex items-center gap-1">
+                              <Crown className="w-3 h-3 shrink-0" /> Liderazgo (+1 acción · 5-6 quita ficha)
+                            </p>
+                          </div>
+                        </div>
+                        <button
+                          type="button"
+                          disabled={used}
+                          onClick={() => handleRunLeadership(lu)}
+                          className="px-3 py-1.5 rounded-xl bg-emerald-500 hover:bg-emerald-400 disabled:opacity-45 text-slate-950 text-xs font-black shrink-0"
+                        >
+                          {used ? 'Listo ✓' : 'Tirar 1d6'}
+                        </button>
+                      </div>
+                    );
+                  })}
+                  {willpowerUnits.map((wu) => {
+                    const used = wu.usedFreePowersThisTurn?.includes('willpower');
+                    return (
+                      <div
+                        key={`wp-${wu.instanceId}`}
+                        className="p-2.5 rounded-xl bg-surface-900/90 border border-amber-500/40 flex items-center justify-between gap-2.5"
+                      >
+                        <div className="flex items-center gap-2 min-w-0">
+                          <FigureThumbnail
+                            src={getMatchUnitPhoto(wu)}
+                            name={wu.name}
+                            code={getMatchUnitCode(wu)}
+                            size="sm"
+                          />
+                          <div className="min-w-0">
+                            <p className="font-black text-xs text-white truncate">{wu.name}</p>
+                            <p className="text-[11px] text-amber-300">
+                              ✨ Willpower ({wu.actionTokens} ficha/s · 5-6 limpia 1)
+                            </p>
+                          </div>
+                        </div>
+                        <button
+                          type="button"
+                          disabled={used}
+                          onClick={() => handleRunWillpower(wu)}
+                          className="px-3 py-1.5 rounded-xl bg-amber-500 hover:bg-amber-400 disabled:opacity-45 text-slate-950 text-xs font-black shrink-0"
+                        >
+                          {used ? 'Listo ✓' : 'Tirar 1d6'}
+                        </button>
+                      </div>
+                    );
+                  })}
+                </div>
+              )}
+
+              {/* Leadership 5-6 Ally Token Removal Picker */}
+              {leadershipSuccessUnitId && (
+                <div className="p-2.5 rounded-xl bg-emerald-950/60 border border-emerald-400/60 space-y-2">
+                  <div className="flex items-center justify-between">
+                    <span className="text-xs font-bold text-emerald-200">
+                      👑 ¡Liderazgo exitoso (5-6)! Tocá un aliado con fichas para limpiarle 1 token:
                     </span>
+                    <button
+                      type="button"
+                      onClick={() => setLeadershipSuccessUnitId(null)}
+                      className="text-slate-400 hover:text-white"
+                    >
+                      <X className="w-4 h-4" />
+                    </button>
+                  </div>
+                  <div className="flex flex-wrap gap-1.5">
+                    {activePlayer.units
+                      .filter(
+                        (a) =>
+                          !a.isKO &&
+                          a.actionTokens > 0 &&
+                          a.instanceId !== leadershipSuccessUnitId
+                      )
+                      .map((ally) => {
+                        const leaderUnit = activePlayer.units.find(
+                          (u) => u.instanceId === leadershipSuccessUnitId
+                        );
+                        const isLowerCost = leaderUnit ? ally.points < leaderUnit.points : true;
+                        return (
+                          <button
+                            key={ally.instanceId}
+                            type="button"
+                            onClick={() => handleLeadershipRemoveToken(ally)}
+                            className={`px-2.5 py-1.5 rounded-xl text-xs font-black flex items-center gap-1.5 ${
+                              isLowerCost
+                                ? 'bg-emerald-500 text-slate-950'
+                                : 'bg-surface-900 border border-amber-400/60 text-amber-200'
+                            }`}
+                            title={
+                              isLowerCost
+                                ? 'Elegible por PAC 2026 (menor puntaje que el líder)'
+                                : 'Igual o mayor puntaje que el líder — verificar regla antes de retirar'
+                            }
+                          >
+                            <FigureThumbnail
+                              src={getMatchUnitPhoto(ally)}
+                              name={ally.name}
+                              code={getMatchUnitCode(ally)}
+                              size="xs"
+                            />
+                            -1 ficha a {ally.name} ({ally.points} pts · {ally.actionTokens}T
+                            {isLowerCost ? ' ✓' : ' ⚠️'})
+                          </button>
+                        );
+                      })}
+                    {activePlayer.units.filter(
+                      (a) => !a.isKO && a.actionTokens > 0 && a.instanceId !== leadershipSuccessUnitId
+                    ).length === 0 && (
+                      <span className="text-xs text-slate-300">
+                        Ningún aliado tiene fichas de acción ahora mismo.
+                      </span>
+                    )}
+                  </div>
+                </div>
+              )}
+            </div>
+          )}
+
+          {/* Phase 2 Friendly Visual Figure Strip + Instant Action Shortcuts */}
+          {currentPhase === 'actions' && (
+            <div className="pt-2 border-t border-surface-800/80 space-y-2.5">
+              <div className="flex flex-wrap items-center justify-between gap-2 text-[11px]">
+                <span className="font-bold text-slate-300">
+                  1. Tocá la figura de <strong className="text-white">{activePlayer.name}</strong> que querés activar:
+                </span>
+                <span className="text-slate-400">
+                  {readyActiveUnits.length} lista(s) · {actionsRemaining} acción(es) disponible(s)
+                </span>
+              </div>
+
+              <div className="flex gap-2 overflow-x-auto pb-1">
+                {activePlayer.units.map((mu) => {
+                  const isSel = validSelectedUnit?.instanceId === mu.instanceId;
+                  const statusLabel = mu.isKO
+                    ? '💀 KO'
+                    : mu.actionTokens === 0
+                    ? '🟢 Lista'
+                    : mu.actionTokens === 1
+                    ? '🔵 1 ficha'
+                    : '🟠 Solo FREE';
+                  const statusColor = mu.isKO
+                    ? 'text-rose-400'
+                    : mu.actionTokens === 0
+                    ? 'text-emerald-300'
+                    : mu.actionTokens === 1
+                    ? 'text-sky-300'
+                    : 'text-amber-300';
+                  return (
+                    <button
+                      key={`strip-${mu.instanceId}`}
+                      type="button"
+                      onClick={() => {
+                        setSelectedInstanceId(mu.instanceId);
+                        setActiveAction(null);
+                      }}
+                      className={`shrink-0 flex items-center gap-2 px-2.5 py-2 rounded-xl border text-left transition ${
+                        isSel
+                          ? 'bg-sky-500/20 border-sky-400 ring-2 ring-sky-400/30'
+                          : mu.isKO
+                          ? 'bg-surface-900/50 border-surface-800 opacity-55'
+                          : 'bg-surface-900/90 border-surface-700 hover:border-sky-500/60'
+                      }`}
+                    >
+                      <FigureThumbnail
+                        src={getMatchUnitPhoto(mu)}
+                        name={mu.name}
+                        code={getMatchUnitCode(mu)}
+                        size="sm"
+                        isKO={mu.isKO}
+                      />
+                      <div className="min-w-0 max-w-[125px]">
+                        <p className="font-bold text-xs text-white truncate">{mu.name}</p>
+                        <p className={`text-[10px] font-bold ${statusColor}`}>
+                          {statusLabel} · {mu.isKO ? 'KO' : `C${mu.currentClick}`}
+                        </p>
+                      </div>
+                    </button>
+                  );
+                })}
+              </div>
+
+              {/* Instant Quick-Launch Buttons for the Selected Active Figure */}
+              {isSelectedOwnedByActivePlayer &&
+                validSelectedUnit &&
+                !validSelectedUnit.isKO &&
+                availableActions.length > 0 && (
+                  <div className="p-2.5 rounded-xl bg-surface-900/80 border border-surface-800 space-y-1.5">
+                    <p className="text-[11px] font-bold text-emerald-300">
+                      2. Acciones rápidas disponibles ahora para{' '}
+                      <span className="text-white">{validSelectedUnit.name}</span> (Clic{' '}
+                      {validSelectedUnit.currentClick}):
+                    </p>
+                    <div className="flex flex-wrap gap-1.5">
+                      {availableActions.slice(0, 6).map((act) => (
+                        <button
+                          key={`quick-${act.id}`}
+                          type="button"
+                          onClick={() => handleSelectAction(act)}
+                          className={`px-2.5 py-1.5 rounded-xl border text-xs font-bold transition flex items-center gap-1.5 ${
+                            act.kind === 'FREE'
+                              ? 'bg-emerald-500/15 hover:bg-emerald-500/30 border-emerald-400/50 text-emerald-200'
+                              : act.kind === 'CLOSE'
+                              ? 'bg-rose-500/15 hover:bg-rose-500/30 border-rose-400/50 text-rose-200'
+                              : act.kind === 'RANGE'
+                              ? 'bg-amber-500/15 hover:bg-amber-500/30 border-amber-400/50 text-amber-200'
+                              : 'bg-sky-500/15 hover:bg-sky-500/30 border-sky-400/50 text-sky-200'
+                          }`}
+                        >
+                          <span>{act.label}</span>
+                          <span className="text-[9px] font-black opacity-80">[{act.kind}]</span>
+                        </button>
+                      ))}
+                    </div>
+                  </div>
+                )}
+
+              {(actionsRemaining === 0 || readyActiveUnits.length === 0) && (
+                <div className="p-2.5 rounded-xl bg-emerald-500/15 border border-emerald-400/50 flex flex-wrap items-center justify-between gap-2 text-xs">
+                  <span className="text-emerald-100 font-semibold">
+                    🎯{' '}
+                    {actionsRemaining === 0
+                      ? 'Ya usaste todas tus acciones del turno (podés usar poderes FREE si te queda alguno).'
+                      : 'Todas tus figuras tienen 2 fichas (solo pueden usar poderes FREE).'}
+                  </span>
+                  <button
+                    type="button"
+                    onClick={() => mutateMatch(() => ({ nextPhase: 'clearing' }))}
+                    className="px-3.5 py-1.5 rounded-xl bg-emerald-500 hover:bg-emerald-400 text-slate-950 font-black shrink-0"
+                  >
+                    Pasar a Clearing ({clearingReadyUnits.length} a limpiar) →
+                  </button>
+                </div>
+              )}
+            </div>
+          )}
+
+          {/* Phase 3 Visual Clearing Preview with Figure Photos */}
+          {currentPhase === 'clearing' && (
+            <div className="pt-2 border-t border-surface-800/80 space-y-3">
+              <div className="grid grid-cols-1 sm:grid-cols-2 gap-2.5 text-xs">
+                <div className="p-2.5 rounded-xl bg-emerald-950/30 border border-emerald-500/40 space-y-2">
+                  <p className="font-black text-emerald-300 uppercase text-[10px]">
+                    🟢 Se limpian (descansaron este turno · {clearingReadyUnits.length})
+                  </p>
+                  {clearingReadyUnits.length === 0 ? (
+                    <p className="text-slate-400">Ninguna figura necesita limpiarse.</p>
+                  ) : (
+                    <div className="flex flex-wrap gap-1.5">
+                      {clearingReadyUnits.map((u) => (
+                        <div
+                          key={`clr-${u.instanceId}`}
+                          className="flex items-center gap-1.5 px-2 py-1 rounded-lg bg-surface-950 border border-emerald-500/30"
+                        >
+                          <FigureThumbnail
+                            src={getMatchUnitPhoto(u)}
+                            name={u.name}
+                            code={getMatchUnitCode(u)}
+                            size="xs"
+                          />
+                          <span className="font-bold text-white">{u.name}</span>
+                          <span className="font-mono text-[10px] text-emerald-300">
+                            {u.actionTokens}T→0
+                          </span>
+                        </div>
+                      ))}
+                    </div>
+                  )}
+                </div>
+
+                <div className="p-2.5 rounded-xl bg-surface-900/80 border border-surface-800 space-y-2">
+                  <p className="font-black text-amber-300 uppercase text-[10px]">
+                    🔵 Conservan fichas (actuaron este turno)
+                  </p>
+                  {activePlayer.units.filter((u) => !u.isKO && u.actedThisTurn && u.actionTokens > 0)
+                    .length === 0 ? (
+                    <p className="text-slate-400">Ninguna figura actuó con fichas este turno.</p>
+                  ) : (
+                    <div className="flex flex-wrap gap-1.5">
+                      {activePlayer.units
+                        .filter((u) => !u.isKO && u.actedThisTurn && u.actionTokens > 0)
+                        .map((u) => (
+                          <div
+                            key={`keep-${u.instanceId}`}
+                            className="flex items-center gap-1.5 px-2 py-1 rounded-lg bg-surface-950 border border-surface-700"
+                          >
+                            <FigureThumbnail
+                              src={getMatchUnitPhoto(u)}
+                              name={u.name}
+                              code={getMatchUnitCode(u)}
+                              size="xs"
+                            />
+                            <span className="font-bold text-slate-200">{u.name}</span>
+                            <span className="font-mono text-[10px] text-amber-300">
+                              {u.actionTokens}T
+                            </span>
+                          </div>
+                        ))}
+                    </div>
                   )}
                 </div>
               </div>
-            )}
-          </div>
-        )}
 
-        {/* Phase 3 Banner: Clearing Preview */}
-        {currentPhase === 'clearing' && (
-          <div className="p-3.5 rounded-xl bg-surface-950 border border-amber-500/40 flex flex-wrap items-center justify-between gap-3">
-            <div className="text-xs text-slate-200 space-y-1">
-              <p className="font-black uppercase text-amber-300">
-                Fase de Clearing de {activePlayer.name}
-              </p>
-              <p className="text-slate-400">
-                Se limpiarán las fichas de acción de las figuras que descansaron este turno:{' '}
-                <strong className="text-emerald-300">
-                  {activePlayer.units
-                    .filter((u) => !u.isKO && !u.actedThisTurn && u.actionTokens > 0)
-                    .map((u) => u.name)
-                    .join(', ') || 'ninguna'}
-                </strong>
-              </p>
+              <button
+                type="button"
+                onClick={handleEndTurnAndClear}
+                className="w-full py-2.5 px-4 rounded-xl bg-emerald-500 hover:bg-emerald-400 text-slate-950 text-xs sm:text-sm font-black shadow-lg shadow-emerald-500/20"
+              >
+                🧹 Confirmar Clearing y Dar el Turno a {opponentPlayer.name} →
+              </button>
             </div>
-            <button
-              type="button"
-              onClick={handleEndTurnAndClear}
-              className="px-4 py-2 rounded-xl bg-emerald-500 hover:bg-emerald-400 text-slate-950 text-xs font-black"
-            >
-              Confirmar Clearing y Pasar Turno →
-            </button>
-          </div>
-        )}
+          )}
+        </div>
       </section>
 
       {/* Main Split Workspace */}
@@ -2185,6 +3216,7 @@ export function MatchCompanion({ units }: MatchCompanionProps) {
                     playerBlock.units.map((mu) => {
                       const cat = unitMap.get(mu.unitId);
                       const maxClicks = cat?.dial.length || 0;
+                      const maxClickNum = cat ? getMaxClickNumber(cat.dial) : 0;
                       const selected = validSelectedUnit?.instanceId === mu.instanceId;
                       const clickObj = cat?.dial.find((d) => d.click === mu.currentClick);
 
@@ -2205,32 +3237,41 @@ export function MatchCompanion({ units }: MatchCompanionProps) {
                               : 'bg-surface-900 border-surface-700/80 hover:border-slate-500'
                           }`}
                         >
-                          <div className="flex items-center justify-between gap-2">
-                            <div className="min-w-0">
-                              <p className="font-black text-sm text-white flex items-center gap-1.5 truncate">
-                                {mu.isKO && <Skull className="w-4 h-4 text-rose-400 shrink-0" />}
-                                <span className="truncate">{mu.name}</span>
-                                {clickObj?.is_stop_click && (
-                                  <span className="text-[9px] font-black px-1.5 py-0.5 rounded bg-red-600/30 border border-red-500 text-red-200">
-                                    STOP
+                          <div className="flex items-center justify-between gap-2.5">
+                            <div className="flex items-center gap-2.5 min-w-0">
+                              <FigureThumbnail
+                                src={getMatchUnitPhoto(mu)}
+                                name={mu.name}
+                                code={getMatchUnitCode(mu)}
+                                size="md"
+                                isKO={mu.isKO}
+                              />
+                              <div className="min-w-0">
+                                <p className="font-black text-sm text-white flex items-center gap-1.5 truncate">
+                                  {mu.isKO && <Skull className="w-4 h-4 text-rose-400 shrink-0" />}
+                                  <span className="truncate">{mu.name}</span>
+                                  {clickObj?.is_stop_click && (
+                                    <span className="text-[9px] font-black px-1.5 py-0.5 rounded bg-red-600/30 border border-red-500 text-red-200">
+                                      STOP
+                                    </span>
+                                  )}
+                                </p>
+                                <p className="text-[11px] text-slate-400 font-mono flex items-center gap-2">
+                                  <span>
+                                    {mu.isGenerated ? '0 PV' : `${mu.points} pts`} ·{' '}
+                                    {mu.isKO
+                                      ? 'KO'
+                                      : maxClickNum > 0
+                                      ? `Clic ${mu.currentClick}/${maxClickNum}`
+                                      : 'Cargando...'}
                                   </span>
-                                )}
-                              </p>
-                              <p className="text-[11px] text-slate-400 font-mono flex items-center gap-2">
-                                <span>
-                                  {mu.points} pts ·{' '}
-                                  {mu.isKO
-                                    ? 'KO'
-                                    : maxClicks > 0
-                                    ? `Clic ${mu.currentClick}/${maxClicks}`
-                                    : 'Cargando...'}
-                                </span>
-                                {mu.actedThisTurn && (
-                                  <span className="text-[10px] font-sans font-bold text-amber-300">
-                                    · Actuó
-                                  </span>
-                                )}
-                              </p>
+                                  {mu.actedThisTurn && (
+                                    <span className="text-[10px] font-sans font-bold text-amber-300">
+                                      · Actuó
+                                    </span>
+                                  )}
+                                </p>
+                              </div>
                             </div>
 
                             <div
@@ -2241,7 +3282,13 @@ export function MatchCompanion({ units }: MatchCompanionProps) {
                                 type="button"
                                 disabled={maxClicks === 0}
                                 onClick={() =>
-                                  setUnitClick(mu, Math.max(1, mu.currentClick - 1), maxClicks)
+                                  setUnitClick(
+                                    mu,
+                                    cat
+                                      ? getPreviousValidClick(cat.dial, mu.currentClick, 1)
+                                      : Math.max(1, mu.currentClick - 1),
+                                    maxClicks
+                                  )
                                 }
                                 className="px-2 py-1 rounded-lg bg-emerald-600/20 border border-emerald-500/40 text-emerald-300 text-xs font-bold disabled:opacity-40"
                               >
@@ -2298,23 +3345,49 @@ export function MatchCompanion({ units }: MatchCompanionProps) {
                             </div>
                           )}
 
-                          {/* Equipped Items Badges on Roster Card */}
-                          {!mu.isKO && (mu.equippedItems?.length ?? 0) > 0 && (
-                            <div className="flex flex-wrap gap-1">
-                              {mu.equippedItems!.map((eq) => (
-                                <span
-                                  key={eq.id}
-                                  className="inline-flex items-center gap-1 px-1.5 py-0.5 rounded-md bg-amber-500/15 border border-amber-400/40 text-amber-200 text-[10px] font-bold"
-                                  title={eq.effect}
-                                >
-                                  <Backpack className="w-2.5 h-2.5" /> {eq.name}
-                                  {formatItemModifiers(eq.modifiers)
-                                    ? ` (${formatItemModifiers(eq.modifiers)})`
-                                    : ''}
-                                </span>
-                              ))}
-                            </div>
-                          )}
+                          {/* Equipped Items, Generated, Inherited & Counter Badges on Roster Card */}
+                          {!mu.isKO &&
+                            ((mu.equippedItems?.length ?? 0) > 0 ||
+                              mu.isGenerated ||
+                              (mu.inheritedAbilities?.length ?? 0) > 0 ||
+                              (mu.counters?.length ?? 0) > 0) && (
+                              <div className="flex flex-wrap gap-1">
+                                {mu.isGenerated && (
+                                  <span className="inline-flex items-center gap-1 px-1.5 py-0.5 rounded-md bg-purple-500/20 border border-purple-400/40 text-purple-200 text-[10px] font-black">
+                                    ✨ {mu.isBystander ? 'BYST' : 'GEN'} (0 PV)
+                                  </span>
+                                )}
+                                {(mu.equippedItems ?? []).map((eq) => (
+                                  <span
+                                    key={eq.id}
+                                    className="inline-flex items-center gap-1 px-1.5 py-0.5 rounded-md bg-amber-500/15 border border-amber-400/40 text-amber-200 text-[10px] font-bold"
+                                    title={eq.effect}
+                                  >
+                                    <Backpack className="w-2.5 h-2.5" /> {eq.name}
+                                    {formatItemModifiers(eq.modifiers)
+                                      ? ` (${formatItemModifiers(eq.modifiers)})`
+                                      : ''}
+                                  </span>
+                                ))}
+                                {(mu.inheritedAbilities ?? []).map((inh) => (
+                                  <span
+                                    key={inh.id}
+                                    className="inline-flex items-center gap-1 px-1.5 py-0.5 rounded-md bg-emerald-500/15 border border-emerald-400/40 text-emerald-200 text-[10px] font-bold"
+                                    title={`${inh.powerName}: ${inh.description}`}
+                                  >
+                                    <ScrollText className="w-2.5 h-2.5" /> {inh.powerName}
+                                  </span>
+                                ))}
+                                {(mu.counters ?? []).map((cnt) => (
+                                  <span
+                                    key={cnt.name}
+                                    className="inline-flex items-center gap-1 px-1.5 py-0.5 rounded-md bg-indigo-500/20 border border-indigo-400/50 text-indigo-200 text-[10px] font-mono font-black"
+                                  >
+                                    🎖️ {cnt.name} ×{cnt.count}
+                                  </span>
+                                ))}
+                              </div>
+                            )}
 
                           {/* Action Tokens Strip */}
                           <div
@@ -2442,9 +3515,35 @@ export function MatchCompanion({ units }: MatchCompanionProps) {
                         <p className="text-[11px] font-bold uppercase text-sky-300">
                           Resolución de Ataque 2d6 · {pendingAttack.actionLabel}
                         </p>
-                        <h3 className="font-black text-base text-white">
-                          {pendingAttack.attackerName} → {pendingAttack.defenderName}
-                        </h3>
+                        <div className="flex items-center gap-2 mt-0.5">
+                          {(() => {
+                            const atkMu = allUnitsFlat.find((u) => u.instanceId === pendingAttack.attackerId);
+                            const defMu = allUnitsFlat.find((u) => u.instanceId === pendingAttack.defenderId);
+                            return (
+                              <>
+                                {atkMu && (
+                                  <FigureThumbnail
+                                    src={getMatchUnitPhoto(atkMu)}
+                                    name={atkMu.name}
+                                    code={getMatchUnitCode(atkMu)}
+                                    size="xs"
+                                  />
+                                )}
+                                <h3 className="font-black text-sm sm:text-base text-white">
+                                  {pendingAttack.attackerName} → {pendingAttack.defenderName}
+                                </h3>
+                                {defMu && (
+                                  <FigureThumbnail
+                                    src={getMatchUnitPhoto(defMu)}
+                                    name={defMu.name}
+                                    code={getMatchUnitCode(defMu)}
+                                    size="xs"
+                                  />
+                                )}
+                              </>
+                            );
+                          })()}
+                        </div>
                         <p className="text-xs text-slate-300 font-mono">
                           2d6 ({pendingAttack.dice[0]} + {pendingAttack.dice[1]} ={' '}
                           {pendingAttack.dice[0] + pendingAttack.dice[1]}) +{' '}
@@ -2809,6 +3908,399 @@ export function MatchCompanion({ units }: MatchCompanionProps) {
                 </div>
               )}
 
+              {/* Special Mechanics Panel: Sideline Swap / Generators (Sgt. Rock, Morlun) / Inherited Powers / Counters */}
+              {selectedMechanics &&
+                (selectedMechanics.sidelineSwap ||
+                  selectedMechanics.generators.length > 0 ||
+                  selectedMechanics.koInheritance ||
+                  selectedMechanics.namedCounters.length > 0 ||
+                  (validSelectedUnit.inheritedAbilities?.length ?? 0) > 0 ||
+                  (validSelectedUnit.counters?.length ?? 0) > 0) && (
+                  <div className="bg-surface-900 border border-purple-500/45 rounded-2xl p-4 space-y-3">
+                    <h3 className="text-xs font-black uppercase tracking-wider text-purple-300 flex items-center gap-1.5">
+                      <Sparkles className="w-4 h-4" /> Habilidades Especiales de {activeUnitCatalog.name}
+                    </h3>
+
+                    {/* 1. Sideline Swap (Return of Bruce Wayne / Shifting Focus / Alter Ego — strict turn/phase guard!) */}
+                    {selectedMechanics.sidelineSwap && !validSelectedUnit.isKO && (() => {
+                      const swapUsed = Boolean(
+                        validSelectedUnit.usedFreePowersThisTurn?.includes('sideline_swap')
+                      );
+                      const wrongTurn = !isSelectedOwnedByActivePlayer;
+                      const wrongPhase =
+                        selectedMechanics.sidelineSwap!.timing === 'beginning'
+                          ? currentPhase !== 'beginning'
+                          : currentPhase !== 'actions';
+                      const swapBlockedMsg = wrongTurn
+                        ? `Solo en turno de ${selectedOwner === 'p1' ? p1.name : p2.name}.`
+                        : swapUsed
+                        ? 'Ya usado este turno.'
+                        : wrongPhase
+                        ? selectedMechanics.sidelineSwap!.timing === 'beginning'
+                          ? 'Fuera de momento: solo en Fase 1 (Inicio de Turno).'
+                          : 'Fuera de momento: solo en Fase 2 (Acciones).'
+                        : null;
+                      return (
+                        <div className="p-3 rounded-xl bg-indigo-950/35 border border-indigo-400/50 flex flex-wrap items-center justify-between gap-2 text-xs">
+                          <div className="space-y-0.5 min-w-0 flex-1">
+                            <p className="font-black text-indigo-200 flex items-center gap-1.5">
+                              <RefreshCw className="w-3.5 h-3.5" /> {selectedMechanics.sidelineSwap!.traitName}
+                            </p>
+                            <p className="text-[11px] text-slate-300">
+                              {selectedMechanics.sidelineSwap!.summaryEs}
+                            </p>
+                            {swapBlockedMsg && (
+                              <p className="text-[10px] font-bold text-amber-300">
+                                🔒 {swapBlockedMsg}
+                              </p>
+                            )}
+                          </div>
+                          <div className="flex flex-wrap gap-1.5 shrink-0">
+                            <button
+                              type="button"
+                              disabled={Boolean(swapBlockedMsg)}
+                              onClick={() =>
+                                openSidelineSwapModal(
+                                  validSelectedUnit,
+                                  selectedMechanics.sidelineSwap!
+                                )
+                              }
+                              className="px-3 py-1.5 rounded-xl bg-indigo-500 hover:bg-indigo-400 disabled:opacity-40 text-white font-black text-xs"
+                            >
+                              🔄 Cambiar por Sideline (C{validSelectedUnit.currentClick})
+                            </button>
+                            {selectedMechanics.sidelineSwap!.canHealAlternative && (
+                              <button
+                                type="button"
+                                disabled={Boolean(swapBlockedMsg) || validSelectedUnit.currentClick <= 1}
+                                onClick={() => {
+                                  updateUnitInAnyPlayer(validSelectedUnit.instanceId, (u) => ({
+                                    ...u,
+                                    usedFreePowersThisTurn: Array.from(
+                                      new Set([...(u.usedFreePowersThisTurn ?? []), 'sideline_swap'])
+                                    ),
+                                  }));
+                                  handleExternalHeal(
+                                    validSelectedUnit,
+                                    1,
+                                    selectedMechanics.sidelineSwap!.traitName
+                                  );
+                                }}
+                                className="px-3 py-1.5 rounded-xl bg-emerald-500/20 hover:bg-emerald-500/35 disabled:opacity-40 border border-emerald-400/50 text-emerald-200 font-black text-xs"
+                              >
+                                💚 Curar 1 clic
+                              </button>
+                            )}
+                          </div>
+                        </div>
+                      );
+                    })()}
+
+                    {/* 2. Generators (Sgt. Rock -> Easy Company Soldier POWER + 2-counter bonus, Morlun -> Bora & Brix / Daemos / Solus!) */}
+                    {selectedMechanics.generators.length > 0 && !validSelectedUnit.isKO && (
+                      <div className="space-y-2">
+                        <p className="text-[11px] font-black uppercase text-sky-300">
+                          ✨ Generar Personajes / Bystanders en Partida (0 PV):
+                        </p>
+                        <div className="grid grid-cols-1 sm:grid-cols-2 gap-2">
+                          {selectedMechanics.generators.map((gen) => {
+                            const bt = gen.bystanderUnit;
+                            const c1 = bt?.dial[0];
+                            const ownerPl = selectedOwner === 'p1' ? p1 : p2;
+                            const aliveCount = gen.maxOnMap
+                              ? ownerPl.units.filter(
+                                  (u) =>
+                                    !u.isKO &&
+                                    ((gen.targetUnitId && u.unitId === gen.targetUnitId) ||
+                                      u.name.toLowerCase() === gen.name.toLowerCase())
+                                ).length
+                              : 0;
+                            const atMax = Boolean(gen.maxOnMap && aliveCount >= gen.maxOnMap);
+                            const usedOnce = Boolean(
+                              gen.oncePerTurn &&
+                                validSelectedUnit.usedFreePowersThisTurn?.includes(
+                                  `gen:${gen.sourcePowerName}`
+                                )
+                            );
+                            const powerBlocked =
+                              !isSelectedOwnedByActivePlayer
+                                ? `Solo en turno de ${ownerPl.name}`
+                                : currentPhase === 'clearing'
+                                ? 'Bloqueado en Clearing'
+                                : gen.actionKind === 'POWER' && currentPhase !== 'actions'
+                                ? 'POWER: solo en Fase 2 (Acciones)'
+                                : gen.actionKind === 'POWER' && validSelectedUnit.actionTokens >= 2
+                                ? 'Agotada (2 fichas)'
+                                : gen.actionKind === 'POWER' && actionsUsed >= actionLimit
+                                ? `Límite de ${actionLimit} acciones alcanzado`
+                                : atMax
+                                ? `Ya está en el mapa (MAX ${gen.maxOnMap})`
+                                : usedOnce
+                                ? 'Ya generaste 1 vez este turno'
+                                : null;
+                            const bonusCounterCount = gen.bonusPerTwoCounters
+                              ? (validSelectedUnit.counters ?? []).find(
+                                  (c) =>
+                                    c.name.toLowerCase() ===
+                                    gen.bonusPerTwoCounters!.toLowerCase()
+                                )?.count ?? 0
+                              : 0;
+                            return (
+                              <div
+                                key={gen.id}
+                                className="p-2.5 rounded-xl bg-surface-950 border border-sky-500/35 space-y-1.5 text-xs"
+                              >
+                                <div className="flex items-center justify-between gap-2">
+                                  <div className="flex items-center gap-2 min-w-0">
+                                    {bt && (
+                                      <FigureThumbnail
+                                        src={bt.image_url}
+                                        name={bt.name}
+                                        code={bt.unit_code}
+                                        size="sm"
+                                      />
+                                    )}
+                                    <div className="min-w-0">
+                                      <p className="font-black text-white truncate">{gen.name}</p>
+                                      <p className="text-[10px] text-slate-400">
+                                        {c1
+                                          ? `VEL ${c1.speed.value ?? '-'} · ATQ ${c1.attack.value ?? '-'} · DEF ${c1.defense.value ?? '-'} · DAÑ ${c1.damage.value ?? '-'}`
+                                          : `Clic #${gen.startingClick} · ${gen.scoresVP ? 'Puntúa' : '0 PV'}`}
+                                        {gen.maxOnMap ? ` · MAX ${gen.maxOnMap}` : ''} · {gen.actionKind}
+                                      </p>
+                                    </div>
+                                  </div>
+                                  <button
+                                    type="button"
+                                    disabled={spawningGenId === gen.id || Boolean(powerBlocked)}
+                                    onClick={() => handleSpawnGeneratedUnit(validSelectedUnit, gen)}
+                                    className="px-2.5 py-1.5 rounded-xl bg-sky-500 hover:bg-sky-400 disabled:opacity-40 text-slate-950 font-black text-[11px] shrink-0 flex items-center gap-1"
+                                  >
+                                    {spawningGenId === gen.id && (
+                                      <Loader2 className="w-3 h-3 animate-spin" />
+                                    )}
+                                    + Generar{gen.actionKind === 'POWER' ? ' (POWER)' : ''}
+                                  </button>
+                                </div>
+                                {powerBlocked && (
+                                  <p className="text-[10px] font-bold text-amber-300">
+                                    🔒 {powerBlocked}
+                                  </p>
+                                )}
+                                {gen.bonusPerTwoCounters &&
+                                  bonusCounterCount >= 2 &&
+                                  isSelectedOwnedByActivePlayer &&
+                                  currentPhase === 'actions' && (
+                                    <button
+                                      type="button"
+                                      onClick={() =>
+                                        handleSpawnGeneratedUnit(validSelectedUnit, gen, {
+                                          spendTwoCountersName: gen.bonusPerTwoCounters,
+                                        })
+                                      }
+                                      className="w-full py-1 px-2 rounded-lg bg-indigo-500/20 hover:bg-indigo-500/35 border border-indigo-400/50 text-indigo-200 text-[10px] font-black"
+                                    >
+                                      🎖️ +1 Extra gastando 2 {gen.bonusPerTwoCounters} (sin ficha)
+                                    </button>
+                                  )}
+                              </div>
+                            );
+                          })}
+                        </div>
+                      </div>
+                    )}
+
+                    {/* 3. KO Inheritance Info (Fight for Gotham City Inherited Technique) */}
+                    {selectedMechanics.koInheritance && (
+                      <div className="p-2.5 rounded-xl bg-emerald-950/30 border border-emerald-500/40 flex flex-wrap items-center justify-between gap-2 text-xs">
+                        <div className="min-w-0 flex-1">
+                          <p className="font-black text-emerald-300 flex items-center gap-1.5">
+                            <ScrollText className="w-3.5 h-3.5" /> {selectedMechanics.koInheritance.traitName}
+                          </p>
+                          <p className="text-[11px] text-slate-300">
+                            {selectedMechanics.koInheritance.summaryEs}
+                          </p>
+                        </div>
+                        <button
+                          type="button"
+                          onClick={() =>
+                            setKoInheritancePrompt({
+                              fallenUnit: validSelectedUnit,
+                              ownerId: selectedOwner,
+                              mechanic: selectedMechanics.koInheritance!,
+                            })
+                          }
+                          className="px-2.5 py-1.5 rounded-xl bg-emerald-500/20 hover:bg-emerald-500/35 border border-emerald-400/50 text-emerald-200 font-bold text-[11px] shrink-0"
+                        >
+                          Herederos →
+                        </button>
+                      </div>
+                    )}
+
+                    {/* 4. Inherited Abilities already carried by this figure */}
+                    {(validSelectedUnit.inheritedAbilities?.length ?? 0) > 0 && (
+                      <div className="space-y-1.5">
+                        <p className="text-[11px] font-black uppercase text-emerald-300">
+                          📜 Habilidades Heredadas Activas:
+                        </p>
+                        {validSelectedUnit.inheritedAbilities!.map((inh) => (
+                          <div
+                            key={inh.id}
+                            className="p-2.5 rounded-xl bg-emerald-950/30 border border-emerald-500/40 text-xs space-y-0.5"
+                          >
+                            <p className="font-black text-emerald-200">
+                              📜 {inh.powerName}{' '}
+                              <span className="font-normal text-slate-400">
+                                (de {inh.sourceName})
+                              </span>
+                            </p>
+                            <p className="text-[11px] text-slate-200 whitespace-pre-line break-words leading-relaxed">
+                              {getReadableSpanishText(inh.description, inh.description)}
+                            </p>
+                          </div>
+                        ))}
+                      </div>
+                    )}
+
+                    {/* 5. Special Named Counters (Formidable Resolve, Slash, Rally, etc.) */}
+                    {(selectedMechanics.namedCounters.length > 0 ||
+                      (validSelectedUnit.counters?.length ?? 0) > 0) && (
+                      <div className="space-y-2 pt-1 border-t border-surface-800">
+                        <p className="text-[11px] font-black uppercase text-indigo-300">
+                          🎖️ Contadores / Tokens Especiales:
+                        </p>
+                        <div className="flex flex-wrap gap-2">
+                          {Array.from(
+                            new Set([
+                              ...selectedMechanics.namedCounters,
+                              ...(validSelectedUnit.counters ?? []).map((c) => c.name),
+                            ])
+                          ).map((cntName) => {
+                            const count =
+                              (validSelectedUnit.counters ?? []).find((c) => c.name === cntName)
+                                ?.count ?? 0;
+                            const isFormidable = /formidable resolve/i.test(cntName);
+                            const canSpendPlusOne =
+                              isFormidable &&
+                              count > 0 &&
+                              isSelectedOwnedByActivePlayer &&
+                              currentPhase === 'actions' &&
+                              !validSelectedUnit.isKO &&
+                              selectedMechanics.koCounterTriggers.some(
+                                (t) => t.spendForAllStatsPlusOne
+                              );
+                            const canPreventKO =
+                              isFormidable &&
+                              count > 0 &&
+                              validSelectedUnit.isKO &&
+                              selectedMechanics.koCounterTriggers.some((t) => t.preventsFirstKO);
+                            return (
+                              <div
+                                key={cntName}
+                                className="flex items-center gap-1.5 px-2.5 py-1.5 rounded-xl bg-surface-950 border border-indigo-500/40 text-xs"
+                              >
+                                <span className="font-bold text-indigo-200">{cntName}:</span>
+                                <button
+                                  type="button"
+                                  onClick={() =>
+                                    adjustSpecialCounter(validSelectedUnit, cntName, -1)
+                                  }
+                                  className="w-6 h-6 rounded-lg bg-surface-800 hover:bg-surface-700 text-rose-300 font-black"
+                                >
+                                  -
+                                </button>
+                                <span className="font-mono font-black text-white w-5 text-center">
+                                  {count}
+                                </span>
+                                <button
+                                  type="button"
+                                  onClick={() =>
+                                    adjustSpecialCounter(validSelectedUnit, cntName, 1)
+                                  }
+                                  className="w-6 h-6 rounded-lg bg-surface-800 hover:bg-surface-700 text-emerald-300 font-black"
+                                >
+                                  +
+                                </button>
+                                {canSpendPlusOne && (
+                                  <button
+                                    type="button"
+                                    onClick={() => {
+                                      adjustSpecialCounter(validSelectedUnit, cntName, -1);
+                                      updateUnitInAnyPlayer(
+                                        validSelectedUnit.instanceId,
+                                        (u) => {
+                                          const cur = u.modifiers ?? { ...EMPTY_MODIFIERS };
+                                          return {
+                                            ...u,
+                                            modifiers: {
+                                              speed: Math.min(3, cur.speed + 1),
+                                              attack: Math.min(3, cur.attack + 1),
+                                              defense: Math.min(3, cur.defense + 1),
+                                              damage: Math.min(3, cur.damage + 1),
+                                            },
+                                          };
+                                        },
+                                        {
+                                          log: {
+                                            category: 'power',
+                                            message: `🎖️ ${validSelectedUnit.name} gastó 1 Formidable Resolve (FREE): +1 a todos los valores de combate.`,
+                                          },
+                                        }
+                                      );
+                                      showToast(`${validSelectedUnit.name}: +1 a todos los valores`);
+                                    }}
+                                    className="ml-1 px-2 py-0.5 rounded-lg bg-emerald-500 text-slate-950 text-[10px] font-black"
+                                  >
+                                    Usar (+1 todo)
+                                  </button>
+                                )}
+                                {canPreventKO && (
+                                  <button
+                                    type="button"
+                                    onClick={() => {
+                                      const lastClick =
+                                        activeUnitCatalog.dial[activeUnitCatalog.dial.length - 1]
+                                          ?.click ?? 1;
+                                      const healedClick = getPreviousValidClick(
+                                        activeUnitCatalog.dial,
+                                        lastClick,
+                                        count
+                                      );
+                                      updateUnitInAnyPlayer(
+                                        validSelectedUnit.instanceId,
+                                        (u) => ({
+                                          ...u,
+                                          isKO: false,
+                                          currentClick: healedClick,
+                                          counters: (u.counters ?? []).filter(
+                                            (c) => c.name !== cntName
+                                          ),
+                                        }),
+                                        {
+                                          log: {
+                                            category: 'power',
+                                            message: `🛡️ Formidable Resolve (${validSelectedUnit.name}): evitó su 1er KO quitando ${count} token(s) → vuelve en Clic #${healedClick}!`,
+                                          },
+                                        }
+                                      );
+                                      showToast(
+                                        `🛡️ ${validSelectedUnit.name} evitó el KO y volvió en Clic #${healedClick}`
+                                      );
+                                    }}
+                                    className="ml-1 px-2 py-0.5 rounded-lg bg-amber-500 text-slate-950 text-[10px] font-black"
+                                  >
+                                    🛡️ Evitar KO (Curar {count})
+                                  </button>
+                                )}
+                              </div>
+                            );
+                          })}
+                        </div>
+                      </div>
+                    )}
+                  </div>
+                )}
+
               {/* Contextual Actions Panel (Available vs Blocked with Rule Justifications!) */}
               {!isSelectedOwnedByActivePlayer && (
                 <div className="p-3 rounded-2xl bg-surface-900 border border-surface-700/80 text-xs text-slate-300 flex items-center gap-2">
@@ -2908,7 +4400,7 @@ export function MatchCompanion({ units }: MatchCompanionProps) {
                                   </span>
                                 </div>
                               </div>
-                              <p className="text-[11px] text-slate-300 leading-snug line-clamp-2">
+                              <p className="text-[11px] text-slate-300 leading-relaxed whitespace-pre-line break-words">
                                 {act.description}
                               </p>
                               {act.ruleJustification && (
@@ -2954,7 +4446,7 @@ export function MatchCompanion({ units }: MatchCompanionProps) {
                                   {act.kind}
                                 </span>
                               </div>
-                              <p className="text-[10px] text-rose-200/90 leading-snug">
+                              <p className="text-[10px] text-rose-200/90 leading-relaxed whitespace-pre-line break-words">
                                 🚫 {act.disabledReason ?? act.ruleJustification ?? 'No disponible en este estado.'}
                               </p>
                             </div>
@@ -3106,20 +4598,41 @@ export function MatchCompanion({ units }: MatchCompanionProps) {
                 </div>
               )}
 
-              {/* Unit Header + Perplex/Outwit Drawer Toggle */}
-              <div className="flex flex-wrap items-center justify-between gap-2 px-1">
-                <h2 className="font-black text-base sm:text-lg text-white flex items-center gap-2">
-                  Dial: {activeUnitCatalog.name}
-                  <span
-                    className={`text-[10px] font-bold px-2 py-0.5 rounded-full border ${
-                      selectedOwner === 'p1'
-                        ? 'bg-sky-500/15 border-sky-500/40 text-sky-300'
-                        : 'bg-rose-500/15 border-rose-500/40 text-rose-300'
-                    }`}
-                  >
-                    {selectedOwner === 'p1' ? p1.name : p2.name}
-                  </span>
-                </h2>
+              {/* Unit Header with Portrait + Perplex/Outwit Drawer Toggle */}
+              <div className="flex flex-wrap items-center justify-between gap-3 p-3 rounded-2xl bg-surface-900 border border-surface-700/80">
+                <div className="flex items-center gap-3 min-w-0">
+                  <FigureThumbnail
+                    src={getMatchUnitPhoto(validSelectedUnit)}
+                    name={activeUnitCatalog.name}
+                    code={activeUnitCatalog.unit_code}
+                    size="lg"
+                    isKO={validSelectedUnit.isKO}
+                  />
+                  <div className="min-w-0">
+                    <div className="flex flex-wrap items-center gap-2">
+                      <h2 className="font-black text-base sm:text-lg text-white truncate">
+                        {activeUnitCatalog.name}
+                      </h2>
+                      <span
+                        className={`text-[10px] font-bold px-2 py-0.5 rounded-full border ${
+                          selectedOwner === 'p1'
+                            ? 'bg-sky-500/15 border-sky-500/40 text-sky-300'
+                            : 'bg-rose-500/15 border-rose-500/40 text-rose-300'
+                        }`}
+                      >
+                        {selectedOwner === 'p1' ? p1.name : p2.name}
+                      </span>
+                    </div>
+                    <p className="text-xs text-slate-400 font-mono">
+                      {activeUnitCatalog.unit_code} ·{' '}
+                      {validSelectedUnit.isGenerated ? '0 PV (Generado)' : `${validSelectedUnit.points} pts`} ·{' '}
+                      {validSelectedUnit.isKO
+                        ? 'KO'
+                        : `Clic ${validSelectedUnit.currentClick}/${getMaxClickNumber(activeUnitCatalog.dial)}`}{' '}
+                      · {validSelectedUnit.actionTokens} ficha(s)
+                    </p>
+                  </div>
+                </div>
                 <div className="flex items-center gap-2">
                   <button
                     type="button"
@@ -3384,6 +4897,33 @@ export function MatchCompanion({ units }: MatchCompanionProps) {
                           <strong className="text-amber-300">Regla 2026:</strong> cualquier figura elegible puede equipar objetos del mapa. Sus bonificadores se suman automáticamente al dial y combate. Al desequipar o caer KO, el objeto queda en el mapa.
                         </p>
 
+                        {/* Equipment from Team Builder Reserve */}
+                        {((selectedOwner === 'p1' ? p1.teamEquipment : p2.teamEquipment)?.length ??
+                          0) > 0 && (
+                          <div className="p-2.5 rounded-xl bg-indigo-950/30 border border-indigo-400/40 space-y-1.5 text-xs">
+                            <p className="font-black text-indigo-200 text-[11px] uppercase">
+                              🎒 Equipamiento traído del Armador de Equipos (Reserva):
+                            </p>
+                            <div className="flex flex-wrap gap-1.5">
+                              {(selectedOwner === 'p1' ? p1.teamEquipment : p2.teamEquipment)!.map(
+                                (teq) => (
+                                  <button
+                                    key={teq.id}
+                                    type="button"
+                                    disabled={validSelectedUnit.isKO}
+                                    onClick={() =>
+                                      handleEquipFromTeamReserve(validSelectedUnit, teq)
+                                    }
+                                    className="px-2.5 py-1.5 rounded-xl bg-indigo-500/20 hover:bg-indigo-500/40 disabled:opacity-40 border border-indigo-400/50 text-indigo-100 font-bold text-[11px]"
+                                  >
+                                    + Equipar {teq.name}
+                                  </button>
+                                )
+                              )}
+                            </div>
+                          </div>
+                        )}
+
                         {/* Currently Equipped */}
                         {(validSelectedUnit.equippedItems?.length ?? 0) > 0 ? (
                           <div className="space-y-1.5">
@@ -3403,7 +4943,9 @@ export function MatchCompanion({ units }: MatchCompanionProps) {
                                     )}
                                   </p>
                                   {eq.effect && (
-                                    <p className="text-[11px] text-slate-300">{eq.effect}</p>
+                                    <p className="text-[11px] text-slate-300 whitespace-pre-line break-words leading-relaxed">
+                                      {getReadableSpanishText(eq.effect, eq.effect)}
+                                    </p>
                                   )}
                                 </div>
                                 <button
@@ -3502,6 +5044,67 @@ export function MatchCompanion({ units }: MatchCompanionProps) {
                               className="px-3 py-1 rounded-lg bg-amber-500 hover:bg-amber-400 disabled:opacity-40 text-slate-950 font-black"
                             >
                               Equipar
+                            </button>
+                          </div>
+                        </div>
+
+                        {/* Custom Bystander & Special Counter Quick Tools */}
+                        <div className="p-2.5 rounded-xl bg-surface-950 border border-surface-800 space-y-2 text-xs">
+                          <p className="font-bold text-slate-300">
+                            ✨ Generar Bystander personalizado / Agregar Contador Especial:
+                          </p>
+                          <div className="flex flex-wrap gap-1.5">
+                            <input
+                              type="text"
+                              value={customBystName}
+                              onChange={(e) => setCustomBystName(e.target.value)}
+                              placeholder="Nombre bystander (ej. Soldado, Dron, Totem)"
+                              className="flex-1 min-w-[140px] bg-surface-900 border border-surface-700 rounded-lg px-2 py-1 text-white"
+                            />
+                            {(['speed', 'attack', 'defense', 'damage'] as const).map((k) => (
+                              <input
+                                key={k}
+                                type="number"
+                                min={0}
+                                max={22}
+                                value={customBystStats[k]}
+                                onChange={(e) =>
+                                  setCustomBystStats((prev) => ({
+                                    ...prev,
+                                    [k]: Number(e.target.value) || 0,
+                                  }))
+                                }
+                                title={SLOT_LABELS_ES[k]}
+                                className="w-12 bg-surface-900 border border-surface-700 rounded-lg px-1.5 py-1 font-mono text-center text-white"
+                              />
+                            ))}
+                            <button
+                              type="button"
+                              disabled={!customBystName.trim()}
+                              onClick={() => handleSpawnCustomBystander(selectedOwner)}
+                              className="px-2.5 py-1 rounded-lg bg-purple-500 hover:bg-purple-400 disabled:opacity-40 text-white font-black"
+                            >
+                              + Bystander
+                            </button>
+                          </div>
+                          <div className="flex flex-wrap gap-1.5 pt-1 border-t border-surface-800">
+                            <input
+                              type="text"
+                              value={customCounterName}
+                              onChange={(e) => setCustomCounterName(e.target.value)}
+                              placeholder="Contador (ej. Formidable Resolve, Slash, Rally)"
+                              className="flex-1 min-w-[160px] bg-surface-900 border border-surface-700 rounded-lg px-2 py-1 text-white"
+                            />
+                            <button
+                              type="button"
+                              disabled={!customCounterName.trim()}
+                              onClick={() => {
+                                adjustSpecialCounter(validSelectedUnit, customCounterName, 1);
+                                setCustomCounterName('');
+                              }}
+                              className="px-2.5 py-1 rounded-lg bg-indigo-500 hover:bg-indigo-400 disabled:opacity-40 text-white font-black"
+                            >
+                              +1 Contador
                             </button>
                           </div>
                         </div>
@@ -3644,8 +5247,10 @@ export function MatchCompanion({ units }: MatchCompanionProps) {
                       <p className="text-xs font-black text-amber-300">
                         ★ {langMode === 'en' ? trait.name_en : trait.name_es ?? trait.name_en}
                       </p>
-                      <p className="text-xs text-slate-200 leading-relaxed">
-                        {langMode === 'en' ? trait.description_en : trait.description_es ?? trait.description_en}
+                      <p className="text-xs text-slate-200 leading-relaxed whitespace-pre-line break-words">
+                        {langMode === 'en'
+                          ? trait.description_en
+                          : getReadableSpanishText(trait.description_en, trait.description_es)}
                       </p>
                     </div>
                   ))}
@@ -3657,8 +5262,10 @@ export function MatchCompanion({ units }: MatchCompanionProps) {
                       <p className="text-xs font-black text-sky-300">
                         ✦ {langMode === 'en' ? sp.name_en : sp.name_es ?? sp.name_en} ({SLOT_LABELS_ES[sp.slot]})
                       </p>
-                      <p className="text-xs text-slate-200 leading-relaxed">
-                        {langMode === 'en' ? sp.description_en : sp.description_es ?? sp.description_en}
+                      <p className="text-xs text-slate-200 leading-relaxed whitespace-pre-line break-words">
+                        {langMode === 'en'
+                          ? sp.description_en
+                          : getReadableSpanishText(sp.description_en, sp.description_es)}
                       </p>
                     </div>
                   ))}
@@ -3732,14 +5339,22 @@ export function MatchCompanion({ units }: MatchCompanionProps) {
               {modalResults.map((u) => (
                 <div
                   key={u.id}
-                  className="p-2.5 rounded-xl bg-surface-950 border border-surface-800 flex items-center justify-between gap-2"
+                  className="p-2.5 rounded-xl bg-surface-950 border border-surface-800 flex items-center justify-between gap-2.5"
                 >
-                  <div className="min-w-0">
-                    <p className="font-bold text-xs text-white truncate">
-                      {u.is_custom ? '[EMU] ' : ''}
-                      {u.name}
-                    </p>
-                    <p className="text-[10px] text-slate-400 font-mono">{u.unit_code}</p>
+                  <div className="flex items-center gap-2.5 min-w-0">
+                    <FigureThumbnail
+                      src={customPhotos[u.id] || u.image_url}
+                      name={u.name}
+                      code={u.unit_code}
+                      size="md"
+                    />
+                    <div className="min-w-0">
+                      <p className="font-bold text-xs text-white truncate">
+                        {u.is_custom ? '[EMU] ' : ''}
+                        {u.name}
+                      </p>
+                      <p className="text-[10px] text-slate-400 font-mono">{u.unit_code}</p>
+                    </div>
                   </div>
                   <div className="flex gap-1 shrink-0">
                     {u.point_values.map((pts, idx) => (
@@ -3784,6 +5399,275 @@ export function MatchCompanion({ units }: MatchCompanionProps) {
             </div>
             <div className="p-4 overflow-y-auto">
               <AiJudgeChat compact />
+            </div>
+          </div>
+        </div>
+      )}
+
+      {/* Sideline Swap Modal (Return of Bruce Wayne / Shifting Focus / Alter Ego) */}
+      {swapModalState && (
+        <div
+          className="fixed inset-0 z-50 bg-black/80 backdrop-blur-sm flex items-center justify-center p-4"
+          onClick={() => setSwapModalState(null)}
+        >
+          <div
+            className="bg-surface-900 border border-indigo-400/60 rounded-2xl max-w-xl w-full max-h-[85vh] flex flex-col overflow-hidden"
+            onClick={(e) => e.stopPropagation()}
+          >
+            <div className="p-4 border-b border-surface-800 flex items-center justify-between gap-2">
+              <div>
+                <p className="text-[10px] font-black uppercase text-indigo-300">
+                  🔄 {swapModalState.mechanic.traitName} · Mismo Clic #{swapModalState.mu.currentClick}
+                </p>
+                <h3 className="font-black text-base text-white">
+                  Reemplazar a {swapModalState.mu.name} desde Sideline (0 pts)
+                </h3>
+              </div>
+              <button
+                type="button"
+                onClick={() => setSwapModalState(null)}
+                className="p-1.5 rounded-lg bg-surface-800 text-slate-300"
+              >
+                <X className="w-4 h-4" />
+              </button>
+            </div>
+
+            <div className="p-4 overflow-y-auto space-y-4">
+              {/* Loaded Sideline Figures */}
+              <div className="space-y-2">
+                <p className="text-xs font-black uppercase text-indigo-300">
+                  Tu Sideline cargada ({(swapModalState.ownerId === 'p1' ? p1.sideline : p2.sideline)?.length ?? 0}):
+                </p>
+                {((swapModalState.ownerId === 'p1' ? p1.sideline : p2.sideline) ?? []).length === 0 ? (
+                  <p className="text-xs text-slate-400 p-3 rounded-xl bg-surface-950 border border-surface-800">
+                    No tenías figuras cargadas en la Sideline. Tocá el botón de abajo para traer los candidatos de la expansión al instante.
+                  </p>
+                ) : (
+                  <div className="space-y-1.5">
+                    {((swapModalState.ownerId === 'p1' ? p1.sideline : p2.sideline) ?? []).map(
+                      (sl) => (
+                        <button
+                          key={sl.instanceId}
+                          type="button"
+                          onClick={() =>
+                            handleExecuteSidelineSwap(swapModalState.mu, swapModalState.ownerId, {
+                              unitId: sl.unitId,
+                              name: sl.name,
+                              unitCode: sl.unitCode,
+                              imageUrl: sl.imageUrl,
+                              points: sl.selectedPoints,
+                              startingClick: sl.startingClick,
+                              sidelineInstanceId: sl.instanceId,
+                            })
+                          }
+                          className="w-full p-2.5 rounded-xl bg-surface-950 hover:bg-indigo-500/20 border border-surface-800 hover:border-indigo-400 flex items-center justify-between gap-2.5 text-left transition"
+                        >
+                          <div className="flex items-center gap-2.5 min-w-0">
+                            <FigureThumbnail
+                              src={customPhotos[sl.unitId] || sl.imageUrl}
+                              name={sl.name}
+                              code={sl.unitCode}
+                              size="md"
+                            />
+                            <div className="min-w-0">
+                              <p className="font-bold text-sm text-white truncate">{sl.name}</p>
+                              <p className="text-[11px] text-slate-400 font-mono">
+                                {sl.unitCode} · entra en Clic #{swapModalState.mu.currentClick}
+                              </p>
+                            </div>
+                          </div>
+                          <span className="px-2.5 py-1 rounded-lg bg-indigo-500 text-white text-xs font-black shrink-0">
+                            Cambiar →
+                          </span>
+                        </button>
+                      )
+                    )}
+                  </div>
+                )}
+              </div>
+
+              {/* Quick Live Fetch of Set Candidates (e.g. all Masters of Time Batmans!) */}
+              <div className="pt-3 border-t border-surface-800 space-y-2">
+                <div className="flex flex-wrap items-center justify-between gap-2">
+                  <p className="text-xs font-bold text-slate-300">
+                    ¿Querés elegir otro candidato de la expansión directamente?
+                  </p>
+                  <button
+                    type="button"
+                    disabled={loadingSwapCandidates}
+                    onClick={() => handleFetchSwapCandidatesFromSet(swapModalState.mechanic)}
+                    className="px-3 py-1.5 rounded-xl bg-indigo-500/20 hover:bg-indigo-500/35 border border-indigo-400/50 text-indigo-200 text-xs font-bold flex items-center gap-1.5"
+                  >
+                    {loadingSwapCandidates ? (
+                      <Loader2 className="w-3.5 h-3.5 animate-spin" />
+                    ) : (
+                      <RefreshCw className="w-3.5 h-3.5" />
+                    )}
+                    Ver candidatos ({swapModalState.mechanic.suggestedNameQuery || 'Set'}{' '}
+                    {(swapModalState.mechanic.suggestedSetId || 'MOT').toUpperCase()})
+                  </button>
+                </div>
+
+                {swapExtraCandidates.length > 0 && (
+                  <div className="space-y-1.5 max-h-60 overflow-y-auto pr-1">
+                    {swapExtraCandidates
+                      .filter((u) => u.id !== swapModalState.mu.unitId)
+                      .map((u) => (
+                        <button
+                          key={u.id}
+                          type="button"
+                          onClick={() =>
+                            handleExecuteSidelineSwap(swapModalState.mu, swapModalState.ownerId, {
+                              unitId: u.id,
+                              name: u.name,
+                              unitCode: u.unit_code,
+                              imageUrl: u.image_url,
+                              points: u.point_values[0] ?? 60,
+                              startingClick: u.starting_lines[0] ?? 1,
+                            })
+                          }
+                          className="w-full p-2 rounded-xl bg-surface-950 hover:bg-indigo-500/20 border border-surface-800 hover:border-indigo-400 flex items-center justify-between gap-2 text-left"
+                        >
+                          <div className="flex items-center gap-2 min-w-0">
+                            <FigureThumbnail
+                              src={customPhotos[u.id] || u.image_url}
+                              name={u.name}
+                              code={u.unit_code}
+                              size="sm"
+                            />
+                            <div className="min-w-0">
+                              <p className="font-bold text-xs text-white truncate">{u.name}</p>
+                              <p className="text-[10px] text-slate-400 font-mono">
+                                {u.unit_code} · {u.keywords.slice(0, 3).join(', ')}
+                              </p>
+                            </div>
+                          </div>
+                          <span className="px-2 py-1 rounded-lg bg-indigo-500/25 border border-indigo-400/50 text-indigo-200 text-[11px] font-bold shrink-0">
+                            Reemplazar
+                          </span>
+                        </button>
+                      ))}
+                  </div>
+                )}
+              </div>
+            </div>
+          </div>
+        </div>
+      )}
+
+      {/* KO Inheritance Modal (Fight for Gotham City "Inherited Technique" & KO Pass-On) */}
+      {koInheritancePrompt && (
+        <div
+          className="fixed inset-0 z-50 bg-black/80 backdrop-blur-sm flex items-center justify-center p-4"
+          onClick={() => setKoInheritancePrompt(null)}
+        >
+          <div
+            className="bg-surface-900 border border-emerald-400/60 rounded-2xl max-w-lg w-full max-h-[85vh] flex flex-col overflow-hidden"
+            onClick={(e) => e.stopPropagation()}
+          >
+            <div className="p-4 border-b border-surface-800 flex items-center justify-between gap-2">
+              <div className="flex items-center gap-2.5">
+                <FigureThumbnail
+                  src={getMatchUnitPhoto(koInheritancePrompt.fallenUnit)}
+                  name={koInheritancePrompt.fallenUnit.name}
+                  code={getMatchUnitCode(koInheritancePrompt.fallenUnit)}
+                  size="sm"
+                  isKO
+                />
+                <div>
+                  <p className="text-[10px] font-black uppercase text-emerald-300">
+                    📜 {koInheritancePrompt.mechanic.traitName} · Herencia al KO
+                  </p>
+                  <h3 className="font-black text-base text-white">
+                    {koInheritancePrompt.fallenUnit.name} cayó KO — Elegí heredero
+                  </h3>
+                </div>
+              </div>
+              <button
+                type="button"
+                onClick={() => setKoInheritancePrompt(null)}
+                className="p-1.5 rounded-lg bg-surface-800 text-slate-300"
+              >
+                <X className="w-4 h-4" />
+              </button>
+            </div>
+
+            <div className="p-4 overflow-y-auto space-y-3 text-xs">
+              <p className="text-slate-300">{koInheritancePrompt.mechanic.summaryEs}</p>
+
+              <div className="p-2.5 rounded-xl bg-emerald-950/30 border border-emerald-500/40 space-y-1">
+                <p className="font-black text-emerald-300 text-[11px] uppercase">
+                  Poderes a heredar:
+                </p>
+                {koInheritancePrompt.mechanic.inheritablePowers.map((p, i) => (
+                  <div key={i}>
+                    <p className="font-bold text-white">✦ {p.powerName}</p>
+                    <p className="text-[11px] text-slate-300 whitespace-pre-line break-words leading-relaxed">
+                      {getReadableSpanishText(p.description, p.description)}
+                    </p>
+                  </div>
+                ))}
+              </div>
+
+              <div className="space-y-1.5">
+                <p className="font-bold text-slate-300">Aliados sobrevivientes:</p>
+                {(koInheritancePrompt.ownerId === 'p1' ? p1.units : p2.units)
+                  .filter(
+                    (u) => !u.isKO && u.instanceId !== koInheritancePrompt.fallenUnit.instanceId
+                  )
+                  .map((ally) => {
+                    const allyCat = unitMap.get(ally.unitId);
+                    const reqKw = koInheritancePrompt.mechanic.qualifyingKeyword;
+                    const matchesKw = reqKw
+                      ? (allyCat?.keywords ?? []).some(
+                          (k) => k.toLowerCase() === reqKw.toLowerCase()
+                        )
+                      : true;
+                    const unequippedOk = koInheritancePrompt.mechanic.requiresUnequipped
+                      ? (ally.equippedItems?.length ?? 0) === 0
+                      : true;
+                    return (
+                      <button
+                        key={ally.instanceId}
+                        type="button"
+                        onClick={() =>
+                          handleApplyInheritance(
+                            ally,
+                            koInheritancePrompt.fallenUnit,
+                            koInheritancePrompt.mechanic.inheritablePowers
+                          )
+                        }
+                        className={`w-full p-2.5 rounded-xl border flex items-center justify-between gap-2 text-left transition ${
+                          matchesKw && unequippedOk
+                            ? 'bg-emerald-500/10 hover:bg-emerald-500/25 border-emerald-400/50'
+                            : 'bg-surface-950 hover:bg-surface-800 border-surface-800 opacity-75'
+                        }`}
+                      >
+                        <div className="flex items-center gap-2 min-w-0">
+                          <FigureThumbnail
+                            src={getMatchUnitPhoto(ally)}
+                            name={ally.name}
+                            code={getMatchUnitCode(ally)}
+                            size="sm"
+                          />
+                          <div className="min-w-0">
+                            <p className="font-bold text-white truncate">{ally.name}</p>
+                            <p className="text-[10px] text-slate-400">
+                              {matchesKw && unequippedOk
+                                ? `✅ Cumple requisito${reqKw ? ` (${reqKw})` : ''}`
+                                : `⚠️ Verificar requisito${reqKw ? ` (${reqKw})` : ''}${
+                                    !unequippedOk ? ' · ya equipado' : ''
+                                  }`}
+                            </p>
+                          </div>
+                        </div>
+                        <span className="px-2.5 py-1 rounded-lg bg-emerald-500 text-slate-950 font-black text-[11px] shrink-0">
+                          Heredar
+                        </span>
+                      </button>
+                    );
+                  })}
+              </div>
             </div>
           </div>
         </div>
@@ -3846,12 +5730,25 @@ export function MatchCompanion({ units }: MatchCompanionProps) {
                         {pl.units.map((u) => (
                           <div
                             key={u.instanceId}
-                            className="flex items-center justify-between text-[11px]"
+                            className="flex items-center justify-between gap-2 text-[11px]"
                           >
-                            <span className={u.isKO ? 'text-rose-400 line-through' : 'text-slate-200'}>
-                              {u.name}
-                            </span>
-                            <span className="font-mono text-slate-400">
+                            <div className="flex items-center gap-1.5 min-w-0">
+                              <FigureThumbnail
+                                src={getMatchUnitPhoto(u)}
+                                name={u.name}
+                                code={getMatchUnitCode(u)}
+                                size="xs"
+                                isKO={u.isKO}
+                              />
+                              <span
+                                className={`truncate ${
+                                  u.isKO ? 'text-rose-400 line-through' : 'text-slate-200'
+                                }`}
+                              >
+                                {u.name}
+                              </span>
+                            </div>
+                            <span className="font-mono text-slate-400 shrink-0">
                               {u.isKO ? 'KO' : `C${u.currentClick}`}
                             </span>
                           </div>

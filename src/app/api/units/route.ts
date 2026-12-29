@@ -1,12 +1,21 @@
 import { NextRequest, NextResponse } from 'next/server';
-import { fetchAllHcUnitsIndex } from '@/lib/hcunits';
+import { fetchAllHcUnitsIndex, fetchHcEquipmentCatalog } from '@/lib/hcunits';
 import { getExpansions, searchUnits } from '@/lib/repository';
 import { FormatLegality, UnitRarity, Universe } from '@/types/heroclix';
 
 export async function GET(request: NextRequest) {
   const { searchParams } = new URL(request.url);
+  const type = searchParams.get('type') ?? undefined;
   const q = searchParams.get('q') ?? undefined;
   const expansion = searchParams.get('expansion') ?? undefined;
+
+  if (type === 'equipment') {
+    const equipment = await fetchHcEquipmentCatalog(q, expansion);
+    return NextResponse.json(
+      { total: equipment.length, units: equipment },
+      { headers: { 'Cache-Control': 'public, s-maxage=3600, stale-while-revalidate=86400' } }
+    );
+  }
   const scope = (searchParams.get('scope') as 'featured' | 'all' | null) ?? undefined;
   const universe = (searchParams.get('universe') as Universe | 'all' | null) ?? undefined;
   const format = (searchParams.get('format') as FormatLegality | 'all' | null) ?? undefined;

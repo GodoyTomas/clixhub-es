@@ -23,7 +23,20 @@ interface CacheEntry<T> {
 
 const setsCache: { entry: CacheEntry<Expansion[]> | null } = { entry: null };
 const setUnitsCache = new Map<string, CacheEntry<Unit[]>>();
+const setRawListCache = new Map<string, CacheEntry<{ name: string; items: HcUnitsListItem[] }>>();
+const equipmentCatalogCache: { entry: CacheEntry<Unit[]> | null } = { entry: null };
 const unitDetailCache = new Map<string, CacheEntry<Unit>>();
+const EQUIPMENT_SET_IDS = [
+  'ffgc',
+  'mot',
+  'spv',
+  'av60',
+  'xm97',
+  'smba',
+  'svc',
+  'm25a',
+  've',
+];
 const globalIndexCache: { entry: CacheEntry<Unit[]> | null; inflight: Promise<Unit[]> | null } = {
   entry: null,
   inflight: null,
@@ -64,6 +77,26 @@ export async function fetchHcUnitsExpansions(): Promise<Expansion[] | null> {
   }
 }
 
+async function fetchRawSetList(
+  setId: string
+): Promise<{ name: string; items: HcUnitsListItem[] } | null> {
+  const key = setId.toLowerCase();
+  const now = Date.now();
+  const cached = setRawListCache.get(key);
+  if (cached && cached.expiresAt > now) return cached.value;
+
+  try {
+    const res = await fetchWithTimeout(`${HCUNITS_BASE}/sets/${encodeURIComponent(key)}/`, 15000);
+    if (!res.ok) return null;
+    const data: { id: string; name?: string; unit_list?: HcUnitsListItem[] } = await res.json();
+    const val = { name: data.name ?? key.toUpperCase(), items: data.unit_list ?? [] };
+    setRawListCache.set(key, { value: val, expiresAt: now + CACHE_TTL_MS });
+    return val;
+  } catch {
+    return null;
+  }
+}
+
 export async function fetchHcUnitsBySet(setId: string): Promise<Unit[] | null> {
   const key = setId.toLowerCase();
   const now = Date.now();
@@ -72,17 +105,49 @@ export async function fetchHcUnitsBySet(setId: string): Promise<Unit[] | null> {
     return cached.value;
   }
 
-  try {
-    const res = await fetchWithTimeout(`${HCUNITS_BASE}/sets/${encodeURIComponent(key)}/`, 15000);
-    if (!res.ok) return null;
-    const data: { id: string; name: string; unit_list?: HcUnitsListItem[] } = await res.json();
-    const items = (data.unit_list ?? []).filter((u) => !u.type || u.type === 'character');
-    const units = items.map((item) => normalizeHcListItem(item, data.name ?? key.toUpperCase()));
-    setUnitsCache.set(key, { value: units, expiresAt: now + CACHE_TTL_MS });
-    return units;
-  } catch {
-    return null;
+  const raw = await fetchRawSetList(key);
+  if (!raw) return null;
+  const items = raw.items.filter((u) => !u.type || u.type === 'character');
+  const units = items.map((item) => normalizeHcListItem(item, raw.name));
+  setUnitsCache.set(key, { value: units, expiresAt: now + CACHE_TTL_MS });
+  return units;
+}
+
+export async function fetchHcEquipmentCatalog(q?: string, setId?: string): Promise<Unit[]> {
+  const now = Date.now();
+  let all: Unit[];
+
+  if (setId && setId !== 'all') {
+    const raw = await fetchRawSetList(setId);
+    all = (raw?.items ?? [])
+      .filter((u) => u.type === 'equipment')
+      .map((item) => normalizeHcListItem(item, raw?.name ?? setId.toUpperCase()));
+  } else if (equipmentCatalogCache.entry && equipmentCatalogCache.entry.expiresAt > now) {
+    all = equipmentCatalogCache.entry.value;
+  } else {
+    const results = await Promise.all(EQUIPMENT_SET_IDS.map((id) => fetchRawSetList(id)));
+    all = [];
+    for (const raw of results) {
+      if (!raw) continue;
+      for (const item of raw.items) {
+        if (item.type === 'equipment') {
+          all.push(normalizeHcListItem(item, raw.name));
+        }
+      }
+    }
+    if (all.length > 0) {
+      equipmentCatalogCache.entry = { value: all, expiresAt: now + CACHE_TTL_MS };
+    }
   }
+
+  const query = (q ?? '').trim().toLowerCase();
+  if (!query) return all;
+  return all.filter(
+    (eq) =>
+      eq.name.toLowerCase().includes(query) ||
+      eq.unit_code.toLowerCase().includes(query) ||
+      eq.expansion_name.toLowerCase().includes(query)
+  );
 }
 
 export async function fetchHcUnitDetail(unitId: string): Promise<Unit | null> {
@@ -107,6 +172,34 @@ export async function fetchHcUnitDetail(unitId: string): Promise<Unit | null> {
       'HeroClix';
 
     const unit = normalizeHcDetail(detail, setName);
+
+    // Automatically attach printed card bystanders (e.g. spv039 -> spv039bta/b/c for Morlun!)
+    if ((!detail.type || detail.type === 'character') && detail.set_id) {
+      const rawSet = await fetchRawSetList(detail.set_id);
+      const prefix = `${detail.id.toLowerCase()}bt`;
+      const matchingBystanders = (rawSet?.items ?? []).filter(
+        (item) => item.type === 'bystander' && item.id.toLowerCase().startsWith(prefix)
+      );
+      if (matchingBystanders.length > 0) {
+        const bystanderDetails = await Promise.all(
+          matchingBystanders.slice(0, 6).map(async (bt) => {
+            try {
+              const bRes = await fetchWithTimeout(
+                `${HCUNITS_BASE}/units/${encodeURIComponent(bt.id.toLowerCase())}/`,
+                10000
+              );
+              if (!bRes.ok) return normalizeHcListItem(bt, setName);
+              const bDetail: HcUnitsDetail = await bRes.json();
+              return normalizeHcDetail(bDetail, setName);
+            } catch {
+              return normalizeHcListItem(bt, setName);
+            }
+          })
+        );
+        unit.associated_bystanders = bystanderDetails;
+      }
+    }
+
     unitDetailCache.set(key, { value: unit, expiresAt: now + CACHE_TTL_MS });
     return unit;
   } catch {

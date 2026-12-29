@@ -19,7 +19,12 @@ import {
 } from 'lucide-react';
 import { getPacPower, POWER_COLOR_STYLES, SLOT_LABELS_ES } from '@/data/pac-powers';
 import { useApp } from '@/context/AppContext';
-import { applyDamageWithStopRule } from '@/lib/match-rules';
+import {
+  applyDamageWithStopRule,
+  getMaxClickNumber,
+  getPreviousValidClick,
+} from '@/lib/match-rules';
+import { getReadableSpanishText } from '@/lib/translator';
 import { CombatStatCell, MatchStatModifiers, PowerSlot, Unit } from '@/types/heroclix';
 
 interface InteractiveDialProps {
@@ -76,11 +81,15 @@ export function InteractiveDial({
   }, [unit.id, initialClick]);
 
   const currentClick = controlledClick ?? internalClick;
-  const maxClicks = unit.dial.length;
-  const isKO = currentClick > maxClicks;
+  const maxClickNumber = useMemo(() => getMaxClickNumber(unit.dial), [unit.dial]);
+  const clickData = useMemo(
+    () => unit.dial.find((d) => d.click === currentClick) ?? null,
+    [unit.dial, currentClick]
+  );
+  const isKO = !clickData;
 
   const setClick = (next: number) => {
-    const clamped = Math.max(1, Math.min(maxClicks + 1, next));
+    const clamped = Math.max(1, Math.min(maxClickNumber + 1, next));
     if (onClickChange) {
       onClickChange(clamped);
     } else {
@@ -104,11 +113,6 @@ export function InteractiveDial({
     }
   };
 
-  const clickData = useMemo(
-    () => unit.dial.find((d) => d.click === currentClick) ?? null,
-    [unit.dial, currentClick]
-  );
-
   const resolveCellInfo = (slot: PowerSlot, cell: CombatStatCell) => {
     if (cell.color === 'white' && cell.special_power_id) {
       const sp = unit.special_powers.find((s) => s.id === cell.special_power_id);
@@ -117,7 +121,7 @@ export function InteractiveDial({
           isSpecial: true,
           titleEs: sp.name_es ?? sp.name_en,
           titleEn: sp.name_en,
-          descEs: sp.description_es ?? sp.description_en,
+          descEs: getReadableSpanishText(sp.description_en, sp.description_es),
           descEn: sp.description_en,
           actionType: 'PODER ESPECIAL',
         };
@@ -150,7 +154,7 @@ export function InteractiveDial({
             Dial Interactivo
           </span>
           <span className="text-xs px-2 py-0.5 rounded-full bg-surface-800 border border-surface-700 text-slate-300 font-mono">
-            {isKO ? 'KO' : `Clic ${currentClick} / ${maxClicks}`}
+            {isKO ? 'KO' : `Clic ${currentClick} / ${maxClickNumber}`}
           </span>
           {clickData?.is_stop_click && (
             <span className="text-[11px] font-black px-2 py-0.5 rounded-full bg-red-600/20 border border-red-500 text-red-300 animate-pulse">
@@ -285,8 +289,8 @@ export function InteractiveDial({
         <div className="flex flex-wrap items-center gap-1.5">
           <button
             type="button"
-            onClick={() => setClick(currentClick - 1)}
-            disabled={currentClick <= 1}
+            onClick={() => setClick(getPreviousValidClick(unit.dial, currentClick, 1))}
+            disabled={currentClick <= (unit.dial[0]?.click ?? 1)}
             className="flex items-center gap-1 px-2.5 py-2 rounded-xl bg-emerald-600/20 hover:bg-emerald-600/35 disabled:opacity-40 border border-emerald-500/40 text-emerald-300 text-xs font-bold transition"
           >
             <Heart className="w-3.5 h-3.5" />
@@ -352,7 +356,7 @@ export function InteractiveDial({
           })}
           <button
             type="button"
-            onClick={() => setClick(maxClicks + 1)}
+            onClick={() => setClick(maxClickNumber + 1)}
             className={`px-2 h-7 rounded-lg text-[11px] font-bold border transition shrink-0 ${
               isKO
                 ? 'bg-red-600 text-white border-red-400'
@@ -398,17 +402,17 @@ export function InteractiveDial({
               </div>
 
               {(langMode === 'es' || langMode === 'dual') && (
-                <p className="text-xs sm:text-sm text-slate-200 leading-relaxed">
+                <p className="text-xs sm:text-sm text-slate-200 leading-relaxed whitespace-pre-line break-words">
                   {activeInfo.descEs}
                 </p>
               )}
               {langMode === 'dual' && (
-                <p className="text-xs text-slate-400 italic border-t border-surface-800 pt-1.5 mt-1.5">
+                <p className="text-xs text-slate-400 italic border-t border-surface-800 pt-1.5 mt-1.5 whitespace-pre-line break-words">
                   EN: {activeInfo.descEn}
                 </p>
               )}
               {langMode === 'en' && (
-                <p className="text-xs sm:text-sm text-slate-200 leading-relaxed">
+                <p className="text-xs sm:text-sm text-slate-200 leading-relaxed whitespace-pre-line break-words">
                   {activeInfo.descEn}
                 </p>
               )}

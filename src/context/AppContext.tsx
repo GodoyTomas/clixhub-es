@@ -11,6 +11,7 @@ import {
   MatchSession,
   MatchUnitState,
   SavedTeam,
+  TeamEquipment,
   TeamMember,
   Unit,
   UnitRarity,
@@ -61,9 +62,13 @@ export interface TwoPlayerMatchConfig {
   player1Name: string;
   player1TeamName: string;
   player1Members: TeamMember[];
+  player1Sideline?: TeamMember[];
+  player1Equipment?: TeamEquipment[];
   player2Name: string;
   player2TeamName: string;
   player2Members: TeamMember[];
+  player2Sideline?: TeamMember[];
+  player2Equipment?: TeamEquipment[];
   pointLimit: number;
   startingPlayerId: 'p1' | 'p2';
   timerMinutes?: number;
@@ -84,6 +89,12 @@ interface AppContextValue {
   deleteTeam: (id: string) => void;
   addUnitToTeam: (teamId: string, unit: Unit, pointIndex?: number) => void;
   removeMemberFromTeam: (teamId: string, instanceId: string) => void;
+  addSidelineToTeam: (teamId: string, unit: Unit, pointIndex?: number) => void;
+  removeSidelineFromTeam: (teamId: string, instanceId: string) => void;
+  addEquipmentToTeam: (teamId: string, item: Omit<TeamEquipment, 'id'>) => void;
+  removeEquipmentFromTeam: (teamId: string, equipId: string) => void;
+  toggleEquipmentFree: (teamId: string, equipId: string) => void;
+  assignEquipmentToMember: (teamId: string, equipId: string, memberInstanceId?: string) => void;
   updateTeamMeta: (
     teamId: string,
     patch: Partial<Pick<SavedTeam, 'name' | 'pointLimit' | 'format' | 'notes'>>
@@ -206,6 +217,8 @@ function memberToMatchUnit(m: TeamMember, prefix: string): MatchUnitState {
   return {
     instanceId: `${prefix}-${m.instanceId}`,
     unitId: m.unitId,
+    unitCode: m.unitCode,
+    imageUrl: m.imageUrl,
     name: m.name,
     points: m.selectedPoints,
     startingClick: m.startingClick,
@@ -225,9 +238,35 @@ function buildPlayerState(
   name: string,
   teamName: string,
   members: TeamMember[],
-  pointLimit: number
+  pointLimit: number,
+  sideline: TeamMember[] = [],
+  equipment: TeamEquipment[] = []
 ): MatchPlayerState {
   const theme = calculateThemeTeam(members, pointLimit);
+  const unassignedEquipment: TeamEquipment[] = [];
+  const units = members.map((m) => {
+    const mu = memberToMatchUnit(m, id);
+    const assigned = equipment.filter((eq) => eq.assignedToInstanceId === m.instanceId);
+    if (assigned.length > 0) {
+      mu.equippedItems = assigned.map((eq) => ({
+        id: `eq-init-${eq.id}`,
+        unitId: eq.unitId,
+        name: eq.name,
+        effect: eq.effect,
+        points: eq.freeCost ? 0 : eq.points,
+        freeCost: eq.freeCost,
+        imageUrl: eq.imageUrl,
+        modifiers: eq.modifiers,
+      }));
+    }
+    return mu;
+  });
+  const memberIds = new Set(members.map((m) => m.instanceId));
+  for (const eq of equipment) {
+    if (!eq.assignedToInstanceId || !memberIds.has(eq.assignedToInstanceId)) {
+      unassignedEquipment.push(eq);
+    }
+  }
   return {
     id,
     name: name.trim() || (id === 'p1' ? 'Jugador 1' : 'Jugador 2'),
@@ -238,7 +277,9 @@ function buildPlayerState(
     ttpcTotal: theme.ttpcUses,
     ttpcUsed: 0,
     manualVictoryPoints: 0,
-    units: members.map((m) => memberToMatchUnit(m, id)),
+    units,
+    sideline: sideline.map((s) => ({ ...s })),
+    teamEquipment: unassignedEquipment,
   };
 }
 
@@ -476,10 +517,7 @@ export function AppProvider({ children }: { children: React.ReactNode }) {
 
   useEffect(() => {
     if (!hydrated) return;
-    const t = setTimeout(() => {
-      safePersist(STORAGE_KEYS.TEAMS, JSON.stringify(teams));
-    }, 200);
-    return () => clearTimeout(t);
+    safePersist(STORAGE_KEYS.TEAMS, JSON.stringify(teams));
   }, [teams, hydrated, safePersist]);
 
   useEffect(() => {
@@ -632,12 +670,144 @@ export function AppProvider({ children }: { children: React.ReactNode }) {
           ? {
               ...t,
               members: t.members.filter((m) => m.instanceId !== instanceId),
+              equipment: (t.equipment ?? []).map((eq) =>
+                eq.assignedToInstanceId === instanceId
+                  ? { ...eq, assignedToInstanceId: undefined }
+                  : eq
+              ),
               updatedAt: new Date().toISOString(),
             }
           : t
       )
     );
   }, []);
+
+  const addSidelineToTeam = useCallback(
+    (teamId: string, unit: Unit, pointIndex = 0) => {
+      const targetExists = teamsRef.current.some((t) => t.id === teamId);
+      const effectiveTeamId = targetExists ? teamId : teamsRef.current[0]?.id;
+      if (!effectiveTeamId) return;
+
+      const safeIdx = Math.min(Math.max(0, pointIndex), Math.max(0, unit.point_values.length - 1));
+      const selectedPoints = unit.point_values[safeIdx] ?? unit.point_values[0] ?? 50;
+      const startingClick = unit.starting_lines[safeIdx] ?? 1;
+      const member: TeamMember = {
+        instanceId: `sl-${Date.now()}-${Math.random().toString(36).slice(2, 6)}`,
+        unitId: unit.id,
+        unitCode: unit.unit_code,
+        name: unit.name,
+        expansionCode: unit.expansion_code,
+        imageUrl: unit.image_url,
+        selectedPoints,
+        startingClick,
+        keywords: unit.keywords,
+        teamAbilities: unit.team_abilities,
+        formats: unit.formats,
+      };
+      setTeams((prev) =>
+        prev.map((t) =>
+          t.id === effectiveTeamId
+            ? {
+                ...t,
+                sideline: [...(t.sideline ?? []), member],
+                updatedAt: new Date().toISOString(),
+              }
+            : t
+        )
+      );
+      showToast(`${unit.name} agregado a Sideline (0 pts de equipo)`);
+    },
+    [showToast]
+  );
+
+  const removeSidelineFromTeam = useCallback((teamId: string, instanceId: string) => {
+    setTeams((prev) =>
+      prev.map((t) =>
+        t.id === teamId
+          ? {
+              ...t,
+              sideline: (t.sideline ?? []).filter((m) => m.instanceId !== instanceId),
+              updatedAt: new Date().toISOString(),
+            }
+          : t
+      )
+    );
+  }, []);
+
+  const addEquipmentToTeam = useCallback(
+    (teamId: string, item: Omit<TeamEquipment, 'id'>) => {
+      const created: TeamEquipment = {
+        ...item,
+        id: `teq-${Date.now()}-${Math.random().toString(36).slice(2, 6)}`,
+      };
+      setTeams((prev) =>
+        prev.map((t) =>
+          t.id === teamId
+            ? {
+                ...t,
+                equipment: [...(t.equipment ?? []), created],
+                updatedAt: new Date().toISOString(),
+              }
+            : t
+        )
+      );
+      showToast(
+        `🎒 ${item.name} agregado (${item.freeCost ? 'Gratis 0 pts' : `${item.points} pts`})`
+      );
+    },
+    [showToast]
+  );
+
+  const removeEquipmentFromTeam = useCallback((teamId: string, equipId: string) => {
+    setTeams((prev) =>
+      prev.map((t) =>
+        t.id === teamId
+          ? {
+              ...t,
+              equipment: (t.equipment ?? []).filter((e) => e.id !== equipId),
+              updatedAt: new Date().toISOString(),
+            }
+          : t
+      )
+    );
+  }, []);
+
+  const toggleEquipmentFree = useCallback((teamId: string, equipId: string) => {
+    setTeams((prev) =>
+      prev.map((t) =>
+        t.id === teamId
+          ? {
+              ...t,
+              equipment: (t.equipment ?? []).map((e) =>
+                e.id === equipId ? { ...e, freeCost: !e.freeCost } : e
+              ),
+              updatedAt: new Date().toISOString(),
+            }
+          : t
+      )
+    );
+  }, []);
+
+  const assignEquipmentToMember = useCallback(
+    (teamId: string, equipId: string, memberInstanceId?: string) => {
+      setTeams((prev) =>
+        prev.map((t) =>
+          t.id === teamId
+            ? {
+                ...t,
+                equipment: (t.equipment ?? []).map((e) =>
+                  e.id === equipId
+                    ? { ...e, assignedToInstanceId: memberInstanceId || undefined }
+                    : e
+                ),
+                updatedAt: new Date().toISOString(),
+              }
+            : t
+        )
+      );
+    },
+    []
+  );
 
   const updateTeamMeta = useCallback(
     (
@@ -662,14 +832,18 @@ export function AppProvider({ children }: { children: React.ReactNode }) {
         config.player1Name,
         config.player1TeamName,
         config.player1Members,
-        config.pointLimit
+        config.pointLimit,
+        config.player1Sideline ?? [],
+        config.player1Equipment ?? []
       );
       const p2 = buildPlayerState(
         'p2',
         config.player2Name,
         config.player2TeamName,
         config.player2Members,
-        config.pointLimit
+        config.pointLimit,
+        config.player2Sideline ?? [],
+        config.player2Equipment ?? []
       );
       const startingName = config.startingPlayerId === 'p1' ? p1.name : p2.name;
       const initialLog: MatchLogEntry[] = [
@@ -715,6 +889,8 @@ export function AppProvider({ children }: { children: React.ReactNode }) {
         player1Name: 'Jugador 1',
         player1TeamName: team.name,
         player1Members: team.members,
+        player1Sideline: team.sideline ?? [],
+        player1Equipment: team.equipment ?? [],
         player2Name: 'Jugador 2',
         player2TeamName: 'Fuerza Rival',
         player2Members: [],
@@ -995,6 +1171,12 @@ export function AppProvider({ children }: { children: React.ReactNode }) {
       deleteTeam,
       addUnitToTeam,
       removeMemberFromTeam,
+      addSidelineToTeam,
+      removeSidelineFromTeam,
+      addEquipmentToTeam,
+      removeEquipmentFromTeam,
+      toggleEquipmentFree,
+      assignEquipmentToMember,
       updateTeamMeta,
       matchSession,
       startMatchFromTeam,
@@ -1036,6 +1218,12 @@ export function AppProvider({ children }: { children: React.ReactNode }) {
       deleteTeam,
       addUnitToTeam,
       removeMemberFromTeam,
+      addSidelineToTeam,
+      removeSidelineFromTeam,
+      addEquipmentToTeam,
+      removeEquipmentFromTeam,
+      toggleEquipmentFree,
+      assignEquipmentToMember,
       updateTeamMeta,
       matchSession,
       startMatchFromTeam,

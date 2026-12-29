@@ -1,7 +1,7 @@
 'use client';
 
 import React, { useState } from 'react';
-import { Copy, Languages, Sparkles, Wand2, WifiOff } from 'lucide-react';
+import { Bot, Copy, Languages, Loader2, Sparkles, Wand2, WifiOff } from 'lucide-react';
 import { useApp } from '@/context/AppContext';
 import { translateHeroClixOffline, TranslationResult } from '@/lib/translator';
 
@@ -26,11 +26,37 @@ export function HeroClixTranslator() {
   const [result, setResult] = useState<TranslationResult>(() =>
     translateHeroClixOffline(SAMPLE_ABILITIES[0].text)
   );
+  const [aiLoading, setAiLoading] = useState(false);
 
   const handleTranslate = (e?: React.FormEvent) => {
     if (e) e.preventDefault();
     if (!input.trim()) return;
     setResult(translateHeroClixOffline(input));
+  };
+
+  const handleTranslateWithAi = async () => {
+    if (!input.trim()) return;
+    setAiLoading(true);
+    try {
+      const res = await fetch('/api/translate', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ text: input, useAi: true }),
+      });
+      if (res.ok) {
+        const data: TranslationResult = await res.json();
+        setResult(data);
+        showToast(
+          data.provider === 'ai-enhanced'
+            ? '✨ Traducción natural generada con IA'
+            : 'Traducido con glosario offline'
+        );
+      }
+    } catch {
+      setResult(translateHeroClixOffline(input));
+    } finally {
+      setAiLoading(false);
+    }
   };
 
   return (
@@ -84,14 +110,23 @@ export function HeroClixTranslator() {
           className="w-full rounded-xl bg-surface-950 border border-surface-700 p-3.5 text-sm text-white placeholder:text-slate-500 focus:outline-none focus:border-sky-400"
         />
 
-        <div className="flex flex-wrap items-center justify-end gap-3">
+        <div className="flex flex-wrap items-center justify-end gap-2.5">
+          <button
+            type="button"
+            disabled={!input.trim() || aiLoading}
+            onClick={handleTranslateWithAi}
+            className="px-4 py-2.5 rounded-xl bg-purple-500/20 hover:bg-purple-500/35 disabled:opacity-50 border border-purple-400/50 text-purple-200 font-black text-sm flex items-center gap-2 transition"
+          >
+            {aiLoading ? <Loader2 className="w-4 h-4 animate-spin" /> : <Bot className="w-4 h-4" />}
+            Traducción Natural (IA)
+          </button>
           <button
             type="submit"
             disabled={!input.trim()}
             className="px-5 py-2.5 rounded-xl bg-sky-500 hover:bg-sky-400 disabled:opacity-50 text-slate-950 font-black text-sm flex items-center gap-2 transition"
           >
             <Wand2 className="w-4 h-4" />
-            Traducir al Español
+            Traducir Offline (Instantáneo)
           </button>
         </div>
       </form>
@@ -104,7 +139,7 @@ export function HeroClixTranslator() {
             </h2>
             <div className="flex items-center gap-2">
               <span className="text-[11px] font-mono px-2.5 py-1 rounded-lg bg-surface-950 border border-surface-700 text-emerald-300">
-                Motor: glosario offline
+                Motor: {result.provider === 'ai-enhanced' ? 'IA Natural' : 'glosario offline'}
               </span>
               <button
                 type="button"
@@ -120,7 +155,7 @@ export function HeroClixTranslator() {
             </div>
           </div>
 
-          <p className="text-base text-white leading-relaxed bg-surface-950 border border-surface-800 rounded-xl p-4">
+          <p className="text-base text-white leading-relaxed whitespace-pre-line break-words bg-surface-950 border border-surface-800 rounded-xl p-4">
             {result.translated}
           </p>
 

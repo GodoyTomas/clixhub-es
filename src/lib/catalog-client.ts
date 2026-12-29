@@ -434,3 +434,56 @@ export async function clientFetchUnitDetail(unitId: string): Promise<Unit | null
     SEED_UNITS.find((u) => u.id.toLowerCase() === key || u.unit_code.toLowerCase() === key) ?? null
   );
 }
+
+let memEquipmentList: Unit[] | null = null;
+
+export async function clientSearchEquipment(
+  q?: string,
+  expansion?: string,
+  signal?: AbortSignal
+): Promise<Unit[]> {
+  if (signal?.aborted) return [];
+  const query = (q ?? '').trim().toLowerCase();
+
+  if (!isNativeMobileRuntime()) {
+    if (!query && (!expansion || expansion === 'all') && memEquipmentList) {
+      return memEquipmentList;
+    }
+    const sp = new URLSearchParams();
+    sp.set('type', 'equipment');
+    if (query) sp.set('q', query);
+    if (expansion && expansion !== 'all') sp.set('expansion', expansion);
+    const data = await fetchJsonDirect<{ units?: Unit[] }>(
+      `/api/units?${sp.toString()}`,
+      signal,
+      20000
+    );
+    const list = data?.units ?? [];
+    if (!query && (!expansion || expansion === 'all') && list.length > 0) {
+      memEquipmentList = list;
+    }
+    return list;
+  }
+
+  // Native mobile fallback: fetch directly from featured sets on HCUnits
+  const setIds = expansion && expansion !== 'all' ? [expansion] : ['ffgc', 'mot', 'spv', 'av60', 'xm97', 'smba'];
+  const lists = await Promise.all(
+    setIds.map(async (sid) => {
+      const data = await fetchJsonDirect<{ name?: string; unit_list?: HcUnitsListItem[] }>(
+        `${HCUNITS_BASE}/sets/${encodeURIComponent(sid)}/`,
+        signal
+      );
+      return (data?.unit_list ?? [])
+        .filter((u) => u.type === 'equipment')
+        .map((item) => normalizeHcListItem(item, data?.name ?? sid.toUpperCase()));
+    })
+  );
+  const combined = lists.flat();
+  if (!query) return combined;
+  return combined.filter(
+    (u) =>
+      u.name.toLowerCase().includes(query) ||
+      u.unit_code.toLowerCase().includes(query) ||
+      u.expansion_name.toLowerCase().includes(query)
+  );
+}

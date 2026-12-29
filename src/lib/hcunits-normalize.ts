@@ -1,5 +1,5 @@
 import { PAC_BY_ID } from '@/data/pac-powers';
-import { translateWithGlossary } from './translator';
+import { translateImprovedCode, translateWithGlossary } from './translator';
 import {
   BaseSize,
   CombatStatCell,
@@ -276,18 +276,22 @@ export function normalizeHcSet(s: HcUnitsSetSummary): Expansion {
 
 export function normalizeHcListItem(item: HcUnitsListItem, setName: string): Unit {
   const rarity = mapRarity(item.rarity);
+  const rawType = (item.type ?? 'character').toLowerCase();
+  const unitType: Unit['unit_type'] =
+    rawType === 'bystander' ? 'bystander' : rawType === 'equipment' ? 'equipment' : 'character';
+  const defaultFallbackPts = unitType === 'bystander' || unitType === 'equipment' ? 0 : 50;
   const pvs =
     Array.isArray(item.point_values) && item.point_values.length > 0
       ? item.point_values
-      : [{ point_value: 50, click_number: 1, powers: [], combat_symbols: [] }];
+      : [{ point_value: defaultFallbackPts, click_number: 1, powers: [], combat_symbols: [] }];
 
   const paired = pvs
     .map((p) => ({
       pts: Number(p.point_value) || 0,
       click: Math.max(1, Number(p.click_number) || 1),
     }))
-    .filter((entry) => entry.pts > 0);
-  const pointValues = paired.length > 0 ? paired.map((e) => e.pts) : [50];
+    .filter((entry) => (unitType === 'character' ? entry.pts > 0 : entry.pts >= 0));
+  const pointValues = paired.length > 0 ? paired.map((e) => e.pts) : [defaultFallbackPts];
   const startingLines = paired.length > 0 ? paired.map((e) => e.click) : [1];
   const firstPv = pvs[0];
   const allPowers = Array.from(new Set(pvs.flatMap((p) => p.powers ?? []))).filter((id) =>
@@ -297,6 +301,7 @@ export function normalizeHcListItem(item: HcUnitsListItem, setName: string): Uni
   return {
     id: item.id,
     unit_code: `${item.set_id.toUpperCase()}-${item.collector_number ?? item.id}`,
+    unit_type: unitType,
     expansion_id: item.set_id,
     expansion_code: item.set_id.toUpperCase(),
     expansion_name: setName,
@@ -371,20 +376,22 @@ export function normalizeHcDetail(detail: HcUnitsDetail, setName: string): Unit 
   const firstPv = detail.point_values?.[0];
   if (firstPv?.improved_movement && firstPv.improved_movement.length > 0) {
     const codes = firstPv.improved_movement.map((c) => c.replace(/_/g, ' '));
+    const codesEs = firstPv.improved_movement.map(translateImprovedCode);
     improvedAbilities.push({
       type: 'movement',
       codes,
       description_en: `Improved Movement: ${codes.join(', ')}.`,
-      description_es: `Movimiento Mejorado: ignora ${codes.join(', ')} al moverse.`,
+      description_es: `Movimiento Mejorado: ignora ${codesEs.join(', ')} al moverse.`,
     });
   }
   if (firstPv?.improved_targeting && firstPv.improved_targeting.length > 0) {
     const codes = firstPv.improved_targeting.map((c) => c.replace(/_/g, ' '));
+    const codesEs = firstPv.improved_targeting.map(translateImprovedCode);
     improvedAbilities.push({
       type: 'targeting',
       codes,
       description_en: `Improved Targeting: ${codes.join(', ')}.`,
-      description_es: `Puntería Mejorada: ignora ${codes.join(', ')} al trazar línea de visión.`,
+      description_es: `Puntería Mejorada: ignora ${codesEs.join(', ')} al trazar línea de visión.`,
     });
   }
 

@@ -103,6 +103,7 @@ export interface Expansion {
 export interface Unit {
   id: string;
   unit_code: string;
+  unit_type?: 'character' | 'bystander' | 'equipment';
   expansion_id: string;
   expansion_code: string;
   expansion_name: string;
@@ -127,6 +128,7 @@ export interface Unit {
   improved_abilities?: ImprovedAbility[];
   traits: UnitTrait[];
   special_powers: UnitSpecialPower[];
+  associated_bystanders?: Unit[];
   dial: DialClick[];
   dial_length?: number;
   powers_summary?: string[];
@@ -177,12 +179,27 @@ export interface TeamMember {
   formats?: FormatLegality[];
 }
 
+export interface TeamEquipment {
+  id: string;
+  unitId?: string;
+  unitCode?: string;
+  name: string;
+  points: number;
+  freeCost: boolean;
+  effect: string;
+  modifiers?: Partial<MatchStatModifiers>;
+  assignedToInstanceId?: string;
+  imageUrl?: string;
+}
+
 export interface SavedTeam {
   id: string;
   name: string;
   format: FormatLegality;
   pointLimit: number;
   members: TeamMember[];
+  sideline?: TeamMember[];
+  equipment?: TeamEquipment[];
   notes?: string;
   createdAt: string;
   updatedAt: string;
@@ -199,26 +216,52 @@ export type MatchPhase = 'beginning' | 'actions' | 'clearing';
 
 export interface EquippedItem {
   id: string;
+  unitId?: string;
   name: string;
   effect: string;
+  points?: number;
+  freeCost?: boolean;
+  imageUrl?: string;
   modifiers?: Partial<MatchStatModifiers>;
+}
+
+export interface InheritedAbility {
+  id: string;
+  sourceName: string;
+  sourceUnitId?: string;
+  powerName: string;
+  description: string;
+  slot?: PowerSlot;
+  statBonus?: Partial<MatchStatModifiers>;
+}
+
+export interface SpecialCounter {
+  name: string;
+  count: number;
 }
 
 export interface MatchUnitState {
   instanceId: string;
   unitId: string;
+  unitCode?: string;
+  imageUrl?: string;
   name: string;
   points: number;
   startingClick: number;
-  currentClick: number; // > dial.length means KO
+  currentClick: number; // not present in dial means KO
   actionTokens: 0 | 1 | 2;
   actedThisTurn?: boolean;
   usedFreePowersThisTurn?: string[];
   isKO: boolean;
+  isGenerated?: boolean;
+  isBystander?: boolean;
+  generatedBy?: string;
   modifiers?: MatchStatModifiers;
   outwittedSlots?: PowerSlot[];
   inHindering?: boolean;
   equippedItems?: EquippedItem[];
+  inheritedAbilities?: InheritedAbility[];
+  counters?: SpecialCounter[];
   notes?: string;
 }
 
@@ -249,6 +292,8 @@ export interface MatchPlayerState {
   ttpcUsed: number;
   manualVictoryPoints: number;
   units: MatchUnitState[];
+  sideline?: TeamMember[];
+  teamEquipment?: TeamEquipment[];
 }
 
 export interface MatchSession {

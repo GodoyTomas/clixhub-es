@@ -1,6 +1,8 @@
 import { getPacPower } from '@/data/pac-powers';
+import { getReadableSpanishText } from '@/lib/translator';
 import {
   DialClick,
+  MatchPhase,
   MatchUnitState,
   PowerSlot,
   TeamMember,
@@ -56,31 +58,63 @@ export function rollMultiDice(
   };
 }
 
+export function getMaxClickNumber(dial: Pick<DialClick, 'click'>[]): number {
+  if (dial.length === 0) return 0;
+  return Math.max(...dial.map((d) => d.click));
+}
+
+export function getPreviousValidClick(
+  dial: Pick<DialClick, 'click'>[],
+  currentClick: number,
+  steps = 1
+): number {
+  if (dial.length === 0) return Math.max(1, currentClick - steps);
+  const sorted = [...dial].map((d) => d.click).sort((a, b) => a - b);
+  const idx = sorted.indexOf(currentClick);
+  if (idx >= 0) {
+    return sorted[Math.max(0, idx - steps)];
+  }
+  // If currently KO (past last click or in a KO gap), heal back into the nearest lower valid click
+  const lower = sorted.filter((c) => c < currentClick);
+  if (lower.length > 0) {
+    return lower[Math.max(0, lower.length - steps)];
+  }
+  return sorted[0];
+}
+
 export function applyDamageWithStopRule(
   dial: Pick<DialClick, 'click' | 'is_stop_click'>[],
   currentClick: number,
   damageAmount: number
 ): { nextClick: number; hitStopClick: number | null; isKO: boolean } {
-  const maxClicks = dial.length;
-  if (currentClick > maxClicks || damageAmount <= 0) {
+  if (dial.length === 0) {
+    return { nextClick: currentClick, hitStopClick: null, isKO: true };
+  }
+  const byClick = new Map(dial.map((d) => [d.click, d]));
+  const maxClickNum = Math.max(...dial.map((d) => d.click));
+
+  if (!byClick.has(currentClick) || damageAmount <= 0) {
+    const alreadyKO = !byClick.has(currentClick);
     return {
-      nextClick: Math.min(maxClicks + 1, Math.max(1, currentClick)),
+      nextClick: alreadyKO ? Math.max(currentClick, maxClickNum + 1) : currentClick,
       hitStopClick: null,
-      isKO: currentClick > maxClicks,
+      isKO: alreadyKO,
     };
   }
 
   let next = currentClick;
   let hitStopClick: number | null = null;
+  let isKO = false;
 
   for (let step = 0; step < damageAmount; step++) {
     next += 1;
-    if (next > maxClicks) {
-      next = maxClicks + 1;
+    const revealed = byClick.get(next);
+    if (!revealed) {
+      // Any missing click number (past end OR KO gap on split/reserve dials like mot012) is KO!
+      isKO = true;
       break;
     }
-    const revealed = dial.find((d) => d.click === next);
-    if (revealed?.is_stop_click) {
+    if (revealed.is_stop_click) {
       hitStopClick = next;
       break;
     }
@@ -89,7 +123,7 @@ export function applyDamageWithStopRule(
   return {
     nextClick: next,
     hitStopClick,
-    isKO: next > maxClicks,
+    isKO,
   };
 }
 
@@ -197,14 +231,23 @@ export function getEffectiveCombatStats(
     }),
     { speed: 0, attack: 0, defense: 0, damage: 0 }
   );
-  const val = (raw: number | '★' | null | undefined, mod: number, eq: number) =>
-    typeof raw === 'number' ? Math.max(0, raw + mod + eq) : 0;
+  const inhBonus = (matchUnit.inheritedAbilities ?? []).reduce(
+    (acc, inh) => ({
+      speed: acc.speed + (inh.statBonus?.speed ?? 0),
+      attack: acc.attack + (inh.statBonus?.attack ?? 0),
+      defense: acc.defense + (inh.statBonus?.defense ?? 0),
+      damage: acc.damage + (inh.statBonus?.damage ?? 0),
+    }),
+    { speed: 0, attack: 0, defense: 0, damage: 0 }
+  );
+  const val = (raw: number | '★' | null | undefined, mod: number, eq: number, inh: number) =>
+    typeof raw === 'number' ? Math.max(0, raw + mod + eq + inh) : 0;
 
   return {
-    speed: val(click?.speed.value, mods.speed, equipBonus.speed),
-    attack: val(click?.attack.value, mods.attack, equipBonus.attack),
-    defense: val(click?.defense.value, mods.defense, equipBonus.defense),
-    damage: val(click?.damage.value, mods.damage, equipBonus.damage),
+    speed: val(click?.speed.value, mods.speed, equipBonus.speed, inhBonus.speed),
+    attack: val(click?.attack.value, mods.attack, equipBonus.attack, inhBonus.attack),
+    defense: val(click?.defense.value, mods.defense, equipBonus.defense, inhBonus.defense),
+    damage: val(click?.damage.value, mods.damage, equipBonus.damage, inhBonus.damage),
     range: unit.range ?? 0,
     targets: Math.max(1, unit.targets ?? 1),
   };
@@ -323,6 +366,7 @@ export type ContextualActionKind = 'FREE' | 'MOVE' | 'CLOSE' | 'RANGE' | 'POWER'
 export type ActionRollHint = 'none' | 'd6' | '2d6' | 'coin' | 'break_away';
 
 export interface ActionTurnContext {
+  phase?: MatchPhase;
   actionsUsed?: number;
   actionLimit?: number;
   hasLivingEnemies?: boolean;
@@ -374,14 +418,27 @@ export function getAvailableUnitActions(
   const stats = getEffectiveCombatStats(unit, matchUnit);
   const usedFree = new Set(matchUnit.usedFreePowersThisTurn ?? []);
 
+  const currentPhase = turnCtx?.phase;
+  const isBeginningPhase = currentPhase === 'beginning';
+  const isClearingPhase = currentPhase === 'clearing';
+  const isActionsPhase = !currentPhase || currentPhase === 'actions';
+
   const hasActionBudget =
     turnCtx?.actionLimit !== undefined && turnCtx?.actionsUsed !== undefined
       ? turnCtx.actionsUsed < turnCtx.actionLimit
       : true;
   const hasTokenCapacity = matchUnit.actionTokens < 2;
-  const canTakeCosted = hasTokenCapacity && hasActionBudget;
+  const canTakeCosted = isActionsPhase && hasTokenCapacity && hasActionBudget;
 
-  const costedBlockedReason = !hasTokenCapacity
+  const phaseBlockedReason = isBeginningPhase
+    ? 'Fuera de momento (Regla 1.1 · Fase 1 Inicio): resolvé Liderazgo/Willpower/Sideline y pasá a Fase 2 (Acciones).'
+    : isClearingPhase
+    ? 'Fuera de momento (Regla 1.3 · Fase 3 Clearing): no se ejecutan acciones en Clearing; confirmá limpieza o volvé a Fase 2.'
+    : undefined;
+
+  const costedBlockedReason = phaseBlockedReason
+    ? phaseBlockedReason
+    : !hasTokenCapacity
     ? 'Bloqueada (Regla 1.2): tiene 2 fichas de acción (agotada); solo puede usar acciones FREE.'
     : !hasActionBudget
     ? `Bloqueada (Regla 1.1): alcanzaste el límite de ${turnCtx?.actionLimit} acciones este turno (solo FREE o pasar a Clearing).`
@@ -391,6 +448,12 @@ export function getAvailableUnitActions(
     matchUnit.actionTokens === 0
       ? 'Habilitada (Regla 1.2): 0 fichas → recibirá su 1ra ficha de acción.'
       : 'Habilitada (Regla 1.2): tiene 1 ficha → recibirá su 2da ficha (sin Pushing Damage en reglas modernas).';
+
+  const canTakeBeginning = !currentPhase || isBeginningPhase;
+  const beginningBlockedReason =
+    currentPhase && !isBeginningPhase
+      ? 'Fuera de momento (PAC 2026): solo se activa en Fase 1 (Inicio de Turno).'
+      : undefined;
 
   const hasBattleFury = active.damage === 'battle_fury';
   const hasEnemies = turnCtx?.hasLivingEnemies ?? true;
@@ -445,8 +508,11 @@ export function getAvailableUnitActions(
       label: 'Ejecutar Liderazgo (1d6)',
       description: 'Inicio de turno: +1 acción total. Con 5-6 retira 1 ficha a un aliado adyacente de menor costo.',
       costsActionToken: false,
-      canExecute: !used,
-      disabledReason: used ? 'Ya ejecutado este turno' : undefined,
+      canExecute: canTakeBeginning && !used,
+      disabledReason: used
+        ? 'Ya ejecutado este turno.'
+        : beginningBlockedReason,
+      ruleJustification: 'PAC 2026 · Inicio de turno (Fase 1 · +1 acción total y 5-6 retira 1 ficha a aliado de menor costo).',
       requiresTarget: 'ally',
       powerId: 'leadership',
     });
@@ -461,13 +527,13 @@ export function getAvailableUnitActions(
       label: 'Fuerza de Voluntad (1d6)',
       description: 'Inicio de turno: lanza 1d6; con 5-6 retira 1 ficha de acción de esta figura.',
       costsActionToken: false,
-      canExecute: !used && hasTokens,
+      canExecute: canTakeBeginning && !used && hasTokens,
       disabledReason: used
         ? 'Bloqueada (PAC 2026): ya lanzaste Willpower en este turno.'
         : !hasTokens
         ? 'No necesaria (Regla 1.2): esta figura tiene 0 fichas de acción.'
-        : undefined,
-      ruleJustification: 'PAC 2026 · Inicio de turno (1d6 · 5-6 retira 1 ficha, sin costo de acción).',
+        : beginningBlockedReason,
+      ruleJustification: 'PAC 2026 · Inicio de turno (Fase 1 · 1d6 · 5-6 retira 1 ficha, sin costo de acción).',
       requiresTarget: 'none',
       powerId: 'willpower',
     });
@@ -481,8 +547,15 @@ export function getAvailableUnitActions(
       label: 'Veneno (Poison)',
       description: 'FREE: Inflige 1 de daño a cada personaje rival adyacente.',
       costsActionToken: false,
-      canExecute: !used,
-      disabledReason: used ? 'Ya usado este turno' : undefined,
+      canExecute: isActionsPhase && !used && hasEnemies,
+      disabledReason: phaseBlockedReason
+        ? phaseBlockedReason
+        : used
+        ? 'Ya usado este turno.'
+        : !hasEnemies
+        ? 'Sin enemigos vivos en el mapa.'
+        : undefined,
+      ruleJustification: 'PAC 2026 · Acción FREE en Fase 2 (no requiere ficha de acción).',
       requiresTarget: 'enemy',
       powerId: 'poison',
     });
@@ -496,8 +569,9 @@ export function getAvailableUnitActions(
       label: 'Paso Lateral (Sidestep)',
       description: 'FREE: Mueve hasta 2 casillas sin recibir ficha de acción.',
       costsActionToken: false,
-      canExecute: !used,
-      disabledReason: used ? 'Ya usado este turno' : undefined,
+      canExecute: isActionsPhase && !used,
+      disabledReason: phaseBlockedReason ?? (used ? 'Ya usado este turno.' : undefined),
+      ruleJustification: 'PAC 2026 · Acción FREE en Fase 2 (mueve hasta 2 casillas sin ficha).',
       requiresTarget: 'none',
       powerId: 'sidestep',
     });
@@ -511,8 +585,15 @@ export function getAvailableUnitActions(
       label: 'Anular (Outwit · Rango mín. 4)',
       description: 'FREE (Rango mínimo 4): Elige un rival en alcance y LOF para anular un poder hasta tu próximo turno.',
       costsActionToken: false,
-      canExecute: !used,
-      disabledReason: used ? 'Ya usado este turno' : undefined,
+      canExecute: isActionsPhase && !used && hasEnemies,
+      disabledReason: phaseBlockedReason
+        ? phaseBlockedReason
+        : used
+        ? 'Bloqueada (PAC 2026): ya usaste Outwit en este turno.'
+        : !hasEnemies
+        ? 'Sin enemigos vivos en el mapa.'
+        : undefined,
+      ruleJustification: 'PAC 2026 · Acción FREE en Fase 2 (Rango mínimo 4, no consume ficha).',
       requiresTarget: 'enemy',
       powerId: 'outwit',
     });
@@ -526,8 +607,9 @@ export function getAvailableUnitActions(
       label: 'Perplejidad (Perplex · Rango mín. 4)',
       description: 'FREE (Rango mínimo 4): Modifica +1 o -1 un valor de combate (Daño solo +1) en alcance y LOF.',
       costsActionToken: false,
-      canExecute: !used,
-      disabledReason: used ? 'Ya usado este turno' : undefined,
+      canExecute: isActionsPhase && !used,
+      disabledReason: phaseBlockedReason ?? (used ? 'Bloqueada (PAC 2026): ya usaste Perplex este turno.' : undefined),
+      ruleJustification: 'PAC 2026 · Acción FREE en Fase 2 (Rango mínimo 4, no consume ficha).',
       requiresTarget: 'any',
       powerId: 'perplex',
     });
@@ -548,7 +630,9 @@ export function getAvailableUnitActions(
       ? 'Lanza 1d6 + 2 (éxito con 2-6) para separarse de un rival adyacente.'
       : 'Si está adyacente a un rival, lanza 1d6 (éxito con 4-6) antes de moverse.',
     costsActionToken: false,
-    canExecute: true,
+    canExecute: isActionsPhase,
+    disabledReason: phaseBlockedReason,
+    ruleJustification: 'Regla 2.2 · Chequeo de separación antes de moverte en Fase 2 (Acciones).',
     requiresTarget: 'none',
     rollHint: 'break_away',
     hasAutoBreakAway,
@@ -885,9 +969,11 @@ export function getAvailableUnitActions(
       label: 'Nube de Humo (Smoke Cloud · Rango mín. 4)',
       description: 'FREE (Rango mínimo 4): Coloca hasta 6 marcadores de terreno difícil (-1 ATQ a rivales dentro).',
       costsActionToken: false,
-      canExecute: !used,
-      disabledReason: used ? 'Bloqueada (PAC 2026): ya usada una vez en este turno.' : undefined,
-      ruleJustification: 'PAC 2026 · Acción FREE (no gasta ficha ni acción del turno).',
+      canExecute: isActionsPhase && !used,
+      disabledReason:
+        phaseBlockedReason ??
+        (used ? 'Bloqueada (PAC 2026): ya usada una vez en este turno.' : undefined),
+      ruleJustification: 'PAC 2026 · Acción FREE en Fase 2 (no gasta ficha ni acción del turno).',
       requiresTarget: 'none',
       powerId: 'smoke_cloud',
     });
@@ -906,16 +992,28 @@ export function getAvailableUnitActions(
         if (sp) {
           const textForHint = `${sp.description_en} ${sp.description_es ?? ''}`;
           const isFreeOrPassive = /\bFREE:/i.test(textForHint) || !/\b(POWER|CLOSE|RANGE|MOVE):/i.test(textForHint);
+          const isBeginningOnly = /at the beginning of your turn|al inicio de tu turno/i.test(textForHint);
+          const canExec = isBeginningOnly
+            ? canTakeBeginning
+            : isFreeOrPassive
+            ? isActionsPhase
+            : canTakeCosted;
           actions.push({
             id: `special:${sp.id}`,
             kind: 'SPECIAL',
             label: `✦ ${sp.name_es ?? sp.name_en}`,
-            description: sp.description_es ?? sp.description_en,
-            costsActionToken: !isFreeOrPassive,
-            canExecute: isFreeOrPassive || canTakeCosted,
-            disabledReason: !isFreeOrPassive ? costedBlockedReason : undefined,
-            ruleJustification: isFreeOrPassive
-              ? 'Poder Especial FREE/Pasivo activo en este clic.'
+            description: getReadableSpanishText(sp.description_en, sp.description_es),
+            costsActionToken: !isFreeOrPassive && !isBeginningOnly,
+            canExecute: canExec,
+            disabledReason: isBeginningOnly
+              ? beginningBlockedReason
+              : isFreeOrPassive
+              ? phaseBlockedReason
+              : costedBlockedReason,
+            ruleJustification: isBeginningOnly
+              ? 'Poder Especial de Inicio de Turno (Fase 1).'
+              : isFreeOrPassive
+              ? 'Poder Especial FREE/Pasivo activo en este clic (Fase 2).'
               : costedOkJustification,
             requiresTarget: 'none',
             rollHint: detectTextRollHint(textForHint),
@@ -929,17 +1027,52 @@ export function getAvailableUnitActions(
   for (const trait of unit.traits) {
     const textForHint = `${trait.description_en} ${trait.description_es ?? ''}`;
     const isCosted = /\b(POWER|CLOSE|RANGE|MOVE):/i.test(textForHint) && !/\bFREE:/i.test(textForHint);
+    const isBeginningOnly = /at the beginning of your turn|al inicio de tu turno/i.test(textForHint);
+    const canExec = isBeginningOnly
+      ? canTakeBeginning
+      : isCosted
+      ? canTakeCosted
+      : isActionsPhase;
     actions.push({
       id: `trait:${trait.id}`,
       kind: 'TRAIT',
       label: `★ ${trait.name_es ?? trait.name_en}`,
-      description: trait.description_es ?? trait.description_en,
-      costsActionToken: isCosted,
-      canExecute: !isCosted || canTakeCosted,
-      disabledReason: isCosted ? costedBlockedReason : undefined,
-      ruleJustification: isCosted ? costedOkJustification : 'Trait permanente (activo en todo el dial).',
+      description: getReadableSpanishText(trait.description_en, trait.description_es),
+      costsActionToken: isCosted && !isBeginningOnly,
+      canExecute: canExec,
+      disabledReason: isBeginningOnly
+        ? beginningBlockedReason
+        : isCosted
+        ? costedBlockedReason
+        : phaseBlockedReason,
+      ruleJustification: isBeginningOnly
+        ? 'Trait de Inicio de Turno (se activa en Fase 1).'
+        : isCosted
+        ? costedOkJustification
+        : 'Trait permanente activo en Fase 2 (Acciones).',
       requiresTarget: 'none',
       rollHint: detectTextRollHint(textForHint),
+    });
+  }
+
+  // 8. Inherited abilities from KO'd allies (e.g., Fight for Gotham City "Inherited Technique")
+  for (const inh of matchUnit.inheritedAbilities ?? []) {
+    const text = `${inh.powerName} ${inh.description}`;
+    const isFree = /\bfree\b/i.test(text);
+    const isPower = /\bpower\b/i.test(text);
+    const costsToken = isPower && !isFree;
+    const rollHint = detectTextRollHint(text);
+    actions.push({
+      id: `inherited:${inh.id}`,
+      label: `📜 ${inh.powerName} (Heredado de ${inh.sourceName})`,
+      kind: isFree ? 'FREE' : isPower ? 'POWER' : 'TRAIT',
+      description: inh.description,
+      canExecute: costsToken ? canTakeCosted : isActionsPhase,
+      disabledReason: costsToken ? costedBlockedReason : phaseBlockedReason,
+      ruleJustification: `Habilidad heredada de ${inh.sourceName} (activa en Fase 2 durante toda la partida).`,
+      requiresTarget: 'none',
+      costsActionToken: costsToken,
+      rollHint,
     });
   }
 

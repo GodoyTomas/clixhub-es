@@ -13,13 +13,21 @@ import {
   flipCoin,
   getAvailableUnitActions,
   getEffectiveCombatStats,
+  getMaxClickNumber,
+  getPreviousValidClick,
   POINT_LIMIT_OPTIONS,
   rollMultiDice,
 } from '../src/lib/match-rules';
+import { detectSpecialMechanics } from '../src/lib/special-mechanics';
 import { normalizeHcListItem } from '../src/lib/hcunits-normalize';
 import { SEED_UNITS } from '../src/data/seed-units';
 import { decodeSharedTeam, encodeSharedTeam } from '../src/lib/team-share';
-import { detectPacTerms, translateWithGlossary } from '../src/lib/translator';
+import {
+  detectPacTerms,
+  getReadableSpanishText,
+  translateImprovedCode,
+  translateWithGlossary,
+} from '../src/lib/translator';
 import { MatchUnitState, SavedTeam } from '../src/types/heroclix';
 
 test('PAC_POWERS tiene exactamente 48 poderes (12 por cada slot) y alias energy_shield', () => {
@@ -360,4 +368,241 @@ test('getEffectiveCombatStats suma modificadores de equipamiento 2026 y describe
 
   const summaryOutwitted = describeClickPowersSummary(unit, 1, ['damage']).join(' · ');
   assert.doesNotMatch(summaryOutwitted, /Anular/i);
+});
+
+test('applyDamageWithStopRule maneja diales con saltos (ej. mot012 Easy Company Soldier clics 1,2,3 y 5)', () => {
+  const sparseDial = [{ click: 1 }, { click: 2 }, { click: 3 }, { click: 5 }];
+  // En clic 3, 1 daño lleva a clic 4 (no existe -> KO)
+  const koFrom3 = applyDamageWithStopRule(sparseDial, 3, 1);
+  assert.equal(koFrom3.isKO, true);
+  // Generado en clic 5, 1 daño lleva a clic 6 (no existe -> KO)
+  const koFrom5 = applyDamageWithStopRule(sparseDial, 5, 1);
+  assert.equal(koFrom5.isKO, true);
+  // En clic 1, 2 daño lleva a clic 3 (vivo)
+  const alive = applyDamageWithStopRule(sparseDial, 1, 2);
+  assert.equal(alive.isKO, false);
+  assert.equal(alive.nextClick, 3);
+});
+
+test('detectSpecialMechanics detecta Return of Bruce Wayne, Sgt. Rock, Morlun y Inherited Technique', () => {
+  const baseUnit = SEED_UNITS[0];
+
+  // 1. Return of Bruce Wayne (Masters of Time)
+  const motBatman = {
+    ...baseUnit,
+    id: 'mot017',
+    expansion_id: 'mot',
+    name: 'Batman',
+    traits: [
+      {
+        id: 't1',
+        name_en: 'RETURN OF BRUCE WAYNE',
+        description_en:
+          'At the beginning of your turn, you may choose one: *Replace Batman with another character with this trait on the same click number. *Heal Batman 1 click.',
+      },
+    ],
+    special_powers: [],
+  };
+  const batMech = detectSpecialMechanics(motBatman);
+  assert.ok(batMech.sidelineSwap);
+  assert.equal(batMech.sidelineSwap.timing, 'beginning');
+  assert.equal(batMech.sidelineSwap.sameClick, true);
+  assert.equal(batMech.sidelineSwap.canHealAlternative, true);
+  assert.equal(batMech.sidelineSwap.suggestedSetId, 'mot');
+
+  // 2. Sgt. Rock (Masters of Time) -> mot012 Easy Company Soldier on click #5 + Formidable Resolve
+  const sgtRock = {
+    ...baseUnit,
+    id: 'mot028',
+    expansion_id: 'mot',
+    name: 'Sgt. Rock',
+    traits: [
+      {
+        id: 't-fr',
+        name_en: 'FORMIDABLE RESOLVE: SGT. ROCK',
+        description_en:
+          "When a friendly character with the Soldier keyword is KO'd by an opposing effect, give Sgt. Rock a Formidable Resolve token. If Sgt. Rock has a Formidable Resolve token, the first time he would be KO'd instead remove all of his Formidable Resolve tokens.",
+      },
+    ],
+    special_powers: [
+      {
+        id: 'sp-res',
+        slot: 'attack' as const,
+        name_en: 'CALLING IN THE RESERVES',
+        description_en:
+          "POWER: Generate a [set:mot] #012 Easy Company Soldier on click #5 within range and line of fire. This game, those characters aren't scored when KO'd.",
+      },
+    ],
+  };
+  const rockMech = detectSpecialMechanics(sgtRock);
+  assert.equal(rockMech.generators.length, 1);
+  assert.equal(rockMech.generators[0].targetUnitId, 'mot012');
+  assert.equal(rockMech.generators[0].startingClick, 5);
+  assert.equal(rockMech.generators[0].scoresVP, false);
+  assert.ok(rockMech.koCounterTriggers.some((t) => t.counterName === 'Formidable Resolve' && t.preventsFirstKO));
+
+  // 3. Morlun (Spider-Verse) -> associated_bystanders with MAX 1
+  const morlun = {
+    ...baseUnit,
+    id: 'spv039',
+    expansion_id: 'spv',
+    name: 'Morlun',
+    traits: [
+      {
+        id: 't-fd',
+        name_en: 'FAMILY DINNER',
+        description_en: 'Bystanders printed on his card are Inheritors and each one has [MAX 1].',
+      },
+    ],
+    special_powers: [],
+    associated_bystanders: [
+      { ...baseUnit, id: 'spv039bta', name: 'Bora & Brix', point_values: [0], starting_lines: [1] },
+      { ...baseUnit, id: 'spv039btb', name: 'Daemos', point_values: [0], starting_lines: [1] },
+    ],
+  };
+  const morlunMech = detectSpecialMechanics(morlun);
+  assert.equal(morlunMech.generators.length, 2);
+  assert.equal(morlunMech.generators[0].maxOnMap, 1);
+  assert.equal(morlunMech.generators[0].scoresVP, false);
+
+  // 4. Lady Shiva (Fight for Gotham City) -> Inherited Technique
+  const shiva = {
+    ...baseUnit,
+    id: 'ffgc020',
+    expansion_id: 'ffgc',
+    name: 'Lady Shiva',
+    traits: [
+      {
+        id: 't-inh',
+        name_en: 'INHERITED TECHNIQUE',
+        description_en:
+          "When Lady Shiva is KO'd, you may attach her card to an unequipped friendly character with the Martial Artist keyword. This game that character can use any Technique special powers on this card.",
+      },
+    ],
+    special_powers: [
+      {
+        id: 'sp-tech',
+        slot: 'attack' as const,
+        name_en: 'TECHNIQUE: NERVE STRIKE',
+        description_en: 'Precision Strike. When Lady Shiva hits, give each hit character an action token.',
+      },
+    ],
+  };
+  const shivaMech = detectSpecialMechanics(shiva);
+  assert.ok(shivaMech.koInheritance);
+  assert.equal(shivaMech.koInheritance.qualifyingKeyword, 'Martial Artist');
+  assert.equal(shivaMech.koInheritance.requiresUnequipped, true);
+  assert.equal(shivaMech.koInheritance.inheritablePowers[0].powerName, 'TECHNIQUE: NERVE STRIKE');
+
+  // 5. Inherited abilities appear in getAvailableUnitActions
+  const withInhActions = getAvailableUnitActions(baseUnit, {
+    instanceId: 'ally-1',
+    unitId: baseUnit.id,
+    name: baseUnit.name,
+    points: 60,
+    startingClick: 1,
+    currentClick: 1,
+    actionTokens: 0,
+    isKO: false,
+    inheritedAbilities: [
+      {
+        id: 'inh-1',
+        sourceName: 'Lady Shiva',
+        powerName: 'TECHNIQUE: NERVE STRIKE',
+        description: 'Precision Strike. When hits, give an action token.',
+      },
+    ],
+  });
+  assert.ok(withInhActions.some((a) => a.id === 'inherited:inh-1' && a.canExecute));
+});
+
+test('getAvailableUnitActions bloquea habilidades fuera de fase (Inicio vs Acciones vs Clearing) y getPreviousValidClick evita huecos KO', () => {
+  const unit = SEED_UNITS[0]; // Black Panther C1: Charge, Outwit
+  const leaderUnit = SEED_UNITS.find((u) => u.dial[0]?.damage.power_id === 'leadership') ?? {
+    ...unit,
+    dial: [
+      {
+        ...unit.dial[0],
+        defense: { value: 18, color: 'gray' as const, power_id: 'willpower' },
+        damage: { value: 3, color: 'lightgreen' as const, power_id: 'leadership' },
+      },
+    ],
+  };
+
+  const state: MatchUnitState = {
+    instanceId: 'phase-test',
+    unitId: leaderUnit.id,
+    name: leaderUnit.name,
+    points: 75,
+    startingClick: 1,
+    currentClick: 1,
+    actionTokens: 1,
+    isKO: false,
+  };
+
+  // Fase 1 (Inicio): Liderazgo/Willpower permitidos, MOVE y CLOSE bloqueados fuera de momento
+  const p1Actions = getAvailableUnitActions(leaderUnit, state, {
+    phase: 'beginning',
+    actionsUsed: 0,
+    actionLimit: 3,
+    hasLivingEnemies: true,
+  });
+  assert.equal(p1Actions.find((a) => a.id === 'leadership')?.canExecute, true);
+  assert.equal(p1Actions.find((a) => a.id === 'move')?.canExecute, false);
+  assert.match(p1Actions.find((a) => a.id === 'move')?.disabledReason ?? '', /Fase 1 Inicio/i);
+
+  // Fase 2 (Acciones): MOVE/CLOSE permitidos, Liderazgo bloqueado por fuera de momento
+  const p2Actions = getAvailableUnitActions(leaderUnit, state, {
+    phase: 'actions',
+    actionsUsed: 0,
+    actionLimit: 3,
+    hasLivingEnemies: true,
+  });
+  assert.equal(p2Actions.find((a) => a.id === 'move')?.canExecute, true);
+  assert.equal(p2Actions.find((a) => a.id === 'leadership')?.canExecute, false);
+  assert.match(p2Actions.find((a) => a.id === 'leadership')?.disabledReason ?? '', /Fase 1/i);
+
+  // Fase 3 (Clearing): todo bloqueado
+  const p3Actions = getAvailableUnitActions(leaderUnit, state, {
+    phase: 'clearing',
+    actionsUsed: 0,
+    actionLimit: 3,
+    hasLivingEnemies: true,
+  });
+  assert.equal(p3Actions.some((a) => a.canExecute), false);
+
+  // Dial disperso (mot012 Easy Company Soldier: 1,2,3,5): curar desde 5 salta directo a 3 (NO cae en 4 KO)
+  const sparseDial = [{ click: 1 }, { click: 2 }, { click: 3 }, { click: 5 }];
+  assert.equal(getMaxClickNumber(sparseDial), 5);
+  assert.equal(getPreviousValidClick(sparseDial, 5, 1), 3);
+  assert.equal(getPreviousValidClick(sparseDial, 6, 1), 5);
+});
+
+test('translateWithGlossary limpia markup HCUnits y traduce cartas modernas completas al español', () => {
+  const bruce = translateWithGlossary(
+    'At the beginning of your turn, you may choose one: *Replace Batman with another character with this trait on the same click number. *Heal Batman 1 click.'
+  );
+  assert.match(bruce, /Al inicio de tu turno/);
+  assert.match(bruce, /Reemplaza a Batman/);
+  assert.match(bruce, /mismo número de clic/);
+  assert.match(bruce, /Cura a Batman 1 clic/);
+  assert.doesNotMatch(bruce, /\*Replace/);
+
+  const rock = translateWithGlossary(
+    "POWER: Generate a [set:mot] #012 Easy Company Soldier on click #5 within range and line of fire. // This game, those characters aren't scored when KO'd."
+  );
+  assert.match(rock, /MOT #012/);
+  assert.doesNotMatch(rock, /\[set:mot\]/);
+  assert.doesNotMatch(rock, /\/\//);
+  assert.match(rock, /no otorgan puntos de victoria al quedar KO/i);
+
+  const staleRefreshed = getReadableSpanishText(
+    'When Lady Shiva is KO\'d, you may attach her card to an unequipped friendly character with the Martial Artist keyword.',
+    'When Lady Shiva is KO\'d with the Martial Artist keyword [set:ffgc]'
+  );
+  assert.match(staleRefreshed, /adjuntar su carta/i);
+  assert.doesNotMatch(staleRefreshed, /\[set:ffgc\]/);
+
+  assert.equal(translateImprovedCode('outdoor_blocking'), 'terreno bloqueante exterior');
+  assert.equal(translateImprovedCode('elevated'), 'terreno elevado');
 });

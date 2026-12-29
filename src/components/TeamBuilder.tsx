@@ -5,27 +5,40 @@ import { useRouter } from 'next/navigation';
 import Link from 'next/link';
 import {
   AlertTriangle,
+  Backpack,
   Briefcase,
   CheckCircle2,
   Copy,
+  Download,
   DownloadCloud,
+  HardDrive,
   Loader2,
   Play,
   Plus,
+  RefreshCw,
   Search,
   Share2,
   Sparkles,
   Trash2,
+  Upload,
   Users,
   Wand2,
   WifiOff,
   X,
 } from 'lucide-react';
 import { useApp } from '@/context/AppContext';
-import { clientFetchFeaturedUnits, clientSearchGlobalUnits } from '@/lib/catalog-client';
+import {
+  clientFetchFeaturedUnits,
+  clientFetchUnitDetail,
+  clientFetchUnitsByExpansion,
+  clientSearchEquipment,
+  clientSearchGlobalUnits,
+} from '@/lib/catalog-client';
 import { calculateThemeTeam, POINT_LIMIT_OPTIONS } from '@/lib/match-rules';
 import { decodeSharedTeam, encodeSharedTeam } from '@/lib/team-share';
-import { FormatLegality, Unit } from '@/types/heroclix';
+import { FormatLegality, PowerSlot, Unit } from '@/types/heroclix';
+import { getReadableSpanishText } from '@/lib/translator';
+import { FigureThumbnail } from './FigureThumbnail';
 
 interface TeamBuilderProps {
   units: Unit[];
@@ -43,6 +56,12 @@ export function TeamBuilder({ units }: TeamBuilderProps) {
     deleteTeam,
     addUnitToTeam,
     removeMemberFromTeam,
+    addSidelineToTeam,
+    removeSidelineFromTeam,
+    addEquipmentToTeam,
+    removeEquipmentFromTeam,
+    toggleEquipmentFree,
+    assignEquipmentToMember,
     updateTeamMeta,
     startMatchFromTeam,
     showToast,
@@ -51,14 +70,28 @@ export function TeamBuilder({ units }: TeamBuilderProps) {
     ownedUnitIds,
     cacheTeamUnitsOffline,
     isTeamCachedOffline,
+    exportUserData,
+    importUserData,
   } = useApp();
+  const backupInputRef = useRef<HTMLInputElement | null>(null);
 
   const [newTeamName, setNewTeamName] = useState('');
   const [newPointLimit, setNewPointLimit] = useState(300);
   const [newFormat, setNewFormat] = useState<FormatLegality>('Modern');
+  const [pickerMode, setPickerMode] = useState<'main' | 'sideline' | 'equipment'>('main');
   const [pickerQuery, setPickerQuery] = useState('');
   const [pickerOnlyOwned, setPickerOnlyOwned] = useState(false);
   const [pickerOnlyCustom, setPickerOnlyCustom] = useState(false);
+  const [motBatmans, setMotBatmans] = useState<Unit[] | null>(null);
+  const [loadingMotBatmans, setLoadingMotBatmans] = useState(false);
+  const [equipmentCatalog, setEquipmentCatalog] = useState<Unit[]>([]);
+  const [loadingEquipment, setLoadingEquipment] = useState(false);
+  const [customEqName, setCustomEqName] = useState('');
+  const [customEqPts, setCustomEqPts] = useState(5);
+  const [customEqFree, setCustomEqFree] = useState(false);
+  const [customEqSlot, setCustomEqSlot] = useState<PowerSlot | 'none'>('damage');
+  const [customEqDelta, setCustomEqDelta] = useState(1);
+  const [customEqEffect, setCustomEqEffect] = useState('');
   const [pointLimitDraft, setPointLimitDraft] = useState<string>('300');
   const [liveFeaturedUnits, setLiveFeaturedUnits] = useState<Unit[]>(units);
   const [pickerRemoteUnits, setPickerRemoteUnits] = useState<Unit[] | null>(null);
@@ -119,15 +152,98 @@ export function TeamBuilder({ units }: TeamBuilderProps) {
     };
   }, [pickerQuery]);
 
+  useEffect(() => {
+    if (pickerMode !== 'equipment') return;
+    let cancelled = false;
+    const controller = new AbortController();
+    const timer = setTimeout(() => {
+      setLoadingEquipment(true);
+      clientSearchEquipment(pickerQuery.trim(), undefined, controller.signal)
+        .then((list) => {
+          if (!cancelled) setEquipmentCatalog(list);
+        })
+        .catch(() => {})
+        .finally(() => {
+          if (!cancelled) setLoadingEquipment(false);
+        });
+    }, 220);
+    return () => {
+      cancelled = true;
+      clearTimeout(timer);
+      controller.abort();
+    };
+  }, [pickerMode, pickerQuery]);
+
+  const handleAddOfficialEquipment = async (eq: Unit, freeCost: boolean) => {
+    if (!activeTeam) return;
+    const pts = eq.point_values[0] ?? 0;
+    let effectText = `Equipamiento oficial (${eq.expansion_name})`;
+    try {
+      const detail = await clientFetchUnitDetail(eq.id);
+      if (detail) {
+        const firstDesc =
+          detail.traits[0]?.description_es ||
+          detail.traits[0]?.description_en ||
+          detail.special_powers[0]?.description_es ||
+          detail.special_powers[0]?.description_en;
+        if (firstDesc) effectText = firstDesc;
+      }
+    } catch {
+      // keep fallback description
+    }
+    addEquipmentToTeam(activeTeam.id, {
+      unitId: eq.id,
+      unitCode: eq.unit_code,
+      name: eq.name,
+      points: pts,
+      freeCost,
+      effect: effectText,
+      imageUrl: eq.image_url,
+    });
+  };
+
+  const handleLoadReturnOfBruceBatmans = async () => {
+    setPickerMode('sideline');
+    setLoadingMotBatmans(true);
+    try {
+      const motUnits = await clientFetchUnitsByExpansion('mot');
+      const bats = motUnits.filter((u) => /batman/i.test(u.name));
+      setMotBatmans(bats);
+      setPickerQuery('');
+      showToast(`Se encontraron ${bats.length} Batmans de Masters of Time (Sideline 0 pts)`);
+    } catch {
+      showToast('No se pudieron cargar los Batmans de Masters of Time');
+    } finally {
+      setLoadingMotBatmans(false);
+    }
+  };
+
   const activeTeam = useMemo(
     () => teams.find((t) => t.id === activeTeamId) ?? teams[0] ?? null,
     [teams, activeTeamId]
   );
 
-  const totalPoints = useMemo(() => {
+  const memberPoints = useMemo(() => {
     if (!activeTeam) return 0;
     return activeTeam.members.reduce((acc, m) => acc + m.selectedPoints, 0);
   }, [activeTeam]);
+
+  const equipmentPoints = useMemo(() => {
+    if (!activeTeam) return 0;
+    return (activeTeam.equipment ?? []).reduce(
+      (acc, eq) => acc + (eq.freeCost ? 0 : eq.points),
+      0
+    );
+  }, [activeTeam]);
+
+  const totalPoints = memberPoints + equipmentPoints;
+  const hasBatmanInTeam = Boolean(
+    activeTeam?.members.some(
+      (m) =>
+        /batman/i.test(m.name) ||
+        m.expansionCode.toUpperCase() === 'MOT'
+    )
+  );
 
   const remainingPoints = activeTeam ? Math.max(0, activeTeam.pointLimit - totalPoints) : 0;
 
@@ -198,6 +314,9 @@ export function TeamBuilder({ units }: TeamBuilderProps) {
   const ownedSet = useMemo(() => new Set(ownedUnitIds), [ownedUnitIds]);
 
   const pickerUnits = useMemo(() => {
+    if (pickerMode === 'sideline' && motBatmans && !pickerQuery.trim()) {
+      return motBatmans;
+    }
     const baseSource =
       suggestMode && suggestedUnits
         ? suggestedUnits
@@ -210,13 +329,13 @@ export function TeamBuilder({ units }: TeamBuilderProps) {
     return source.filter((u) => {
       if (pickerOnlyCustom && !u.is_custom) return false;
       if (pickerOnlyOwned && !ownedSet.has(u.id)) return false;
-      if (suggestMode && remainingPoints > 0) {
+      if (suggestMode && remainingPoints > 0 && pickerMode === 'main') {
         if (!u.point_values.some((p) => p <= remainingPoints)) return false;
         if (themeKeywordTarget && !u.keywords.some((k) => k.toLowerCase() === themeKeywordTarget.toLowerCase())) {
           return false;
         }
       }
-      if (activeTeam && !u.formats.includes(activeTeam.format)) {
+      if (activeTeam && pickerMode === 'main' && !u.formats.includes(activeTeam.format)) {
         if (!q && !u.is_custom) return false;
       }
       if (!q) return true;
@@ -228,6 +347,8 @@ export function TeamBuilder({ units }: TeamBuilderProps) {
         : nameLower.includes(q) || kwMatch;
     });
   }, [
+    pickerMode,
+    motBatmans,
     liveFeaturedUnits,
     pickerRemoteUnits,
     suggestedUnits,
@@ -290,6 +411,31 @@ export function TeamBuilder({ units }: TeamBuilderProps) {
     router.push('/play');
   };
 
+  const handleDownloadBackup = () => {
+    const json = exportUserData();
+    const blob = new Blob([json], { type: 'application/json' });
+    const url = URL.createObjectURL(blob);
+    const a = document.createElement('a');
+    a.href = url;
+    a.download = `clixhub-respaldo-${new Date().toISOString().slice(0, 10)}.json`;
+    a.click();
+    URL.revokeObjectURL(url);
+    showToast('Respaldo JSON descargado (equipos, maletín y figuras emuladas)');
+  };
+
+  const handleUploadBackup = (e: React.ChangeEvent<HTMLInputElement>) => {
+    const file = e.target.files?.[0];
+    if (!file) return;
+    const reader = new FileReader();
+    reader.onload = () => {
+      if (typeof reader.result === 'string') {
+        importUserData(reader.result);
+      }
+    };
+    reader.readAsText(file);
+    e.target.value = '';
+  };
+
   const overLimit = activeTeam ? totalPoints > activeTeam.pointLimit : false;
   const pct = activeTeam ? Math.min(100, (totalPoints / Math.max(1, activeTeam.pointLimit)) * 100) : 0;
   const teamOfflineReady = activeTeam ? isTeamCachedOffline(activeTeam) : false;
@@ -308,6 +454,34 @@ export function TeamBuilder({ units }: TeamBuilderProps) {
               Armá fuerzas por puntos y formato, detectá Theme Teams + TTPC, compartí por link y
               guardá tus diales offline para torneos.
             </p>
+          </div>
+          <div className="flex flex-wrap items-center gap-1.5 text-[11px]">
+            <span className="inline-flex items-center gap-1.5 px-2.5 py-1.5 rounded-xl bg-emerald-500/10 border border-emerald-500/40 text-emerald-300 font-bold">
+              <HardDrive className="w-3.5 h-3.5" /> Guardado automático ({teams.length} equipo{teams.length === 1 ? '' : 's'})
+            </span>
+            <button
+              type="button"
+              onClick={handleDownloadBackup}
+              className="inline-flex items-center gap-1 px-2.5 py-1.5 rounded-xl bg-surface-800 hover:bg-surface-700 border border-surface-700 text-slate-200 font-bold"
+              title="Descargar archivo de respaldo con todos tus equipos"
+            >
+              <Download className="w-3.5 h-3.5 text-sky-400" /> Respaldar
+            </button>
+            <button
+              type="button"
+              onClick={() => backupInputRef.current?.click()}
+              className="inline-flex items-center gap-1 px-2.5 py-1.5 rounded-xl bg-surface-800 hover:bg-surface-700 border border-surface-700 text-slate-200 font-bold"
+              title="Restaurar equipos desde un archivo JSON"
+            >
+              <Upload className="w-3.5 h-3.5 text-amber-400" /> Restaurar
+            </button>
+            <input
+              ref={backupInputRef}
+              type="file"
+              accept="application/json,.json"
+              onChange={handleUploadBackup}
+              className="hidden"
+            />
           </div>
         </div>
 
@@ -352,7 +526,9 @@ export function TeamBuilder({ units }: TeamBuilderProps) {
         {teams.length > 0 && (
           <div className="flex flex-wrap gap-2 pt-2 border-t border-surface-800">
             {teams.map((t) => {
-              const pts = t.members.reduce((s, m) => s + m.selectedPoints, 0);
+              const pts =
+                t.members.reduce((s, m) => s + m.selectedPoints, 0) +
+                (t.equipment ?? []).reduce((s, e) => s + (e.freeCost ? 0 : e.points), 0);
               const selected = activeTeam?.id === t.id;
               return (
                 <button
@@ -470,8 +646,12 @@ export function TeamBuilder({ units }: TeamBuilderProps) {
                   )}
                 </span>
                 <span className="text-xs font-mono text-slate-400">
-                  {activeTeam.members.length} figuras ·{' '}
-                  {Math.max(1, Math.floor(activeTeam.pointLimit / 100))} acc/turno
+                  {activeTeam.members.length} figs ({memberPoints} pts)
+                  {equipmentPoints > 0 ? ` + ${equipmentPoints} eq` : ''}
+                  {(activeTeam.sideline?.length ?? 0) > 0
+                    ? ` · ${activeTeam.sideline!.length} sideline (0 pts)`
+                    : ''}{' '}
+                  · {Math.max(1, Math.floor(activeTeam.pointLimit / 100))} acc/turno
                 </span>
               </div>
               <div className="h-2.5 rounded-full bg-surface-800 overflow-hidden">
@@ -534,11 +714,11 @@ export function TeamBuilder({ units }: TeamBuilderProps) {
                     key={m.instanceId}
                     className="flex items-center gap-3 p-2.5 rounded-xl bg-surface-950 border border-surface-800"
                   >
-                    <img
+                    <FigureThumbnail
                       src={customPhotos[m.unitId] || m.imageUrl}
-                      alt={m.name}
-                      referrerPolicy="no-referrer"
-                      className="w-12 h-12 rounded-lg object-contain bg-surface-900 border border-surface-800 shrink-0 p-1"
+                      name={m.name}
+                      code={m.unitCode}
+                      size="md"
                     />
                     <div className="flex-1 min-w-0">
                       <Link
@@ -567,6 +747,178 @@ export function TeamBuilder({ units }: TeamBuilderProps) {
                 ))}
               </div>
             )}
+
+            {/* Sideline / Reemplazos (0 pts — Return of Bruce Wayne, Shifting Focus, Alter Ego) */}
+            <div className="p-3.5 rounded-xl bg-surface-950 border border-indigo-500/35 space-y-2.5">
+              <div className="flex flex-wrap items-center justify-between gap-2">
+                <div>
+                  <h3 className="text-xs font-black uppercase tracking-wider text-indigo-300 flex items-center gap-1.5">
+                    <RefreshCw className="w-3.5 h-3.5" /> Sideline / Reemplazos ({activeTeam.sideline?.length ?? 0}) · 0 pts
+                  </h3>
+                  <p className="text-[11px] text-slate-400">
+                    Figuras de recambio (ej. <em>Return of Bruce Wayne</em>, <em>Shifting Focus</em>, <em>Alter Ego</em>). <strong>No consumen puntos de equipo.</strong>
+                  </p>
+                </div>
+                <div className="flex flex-wrap gap-1.5">
+                  {hasBatmanInTeam && (
+                    <button
+                      type="button"
+                      onClick={handleLoadReturnOfBruceBatmans}
+                      disabled={loadingMotBatmans}
+                      className="px-2.5 py-1.5 rounded-xl bg-indigo-500/20 hover:bg-indigo-500/35 border border-indigo-400/50 text-indigo-200 text-[11px] font-bold flex items-center gap-1"
+                    >
+                      {loadingMotBatmans ? (
+                        <Loader2 className="w-3 h-3 animate-spin" />
+                      ) : (
+                        <RefreshCw className="w-3 h-3" />
+                      )}
+                      Ver Batmans MOT (Return of Bruce Wayne)
+                    </button>
+                  )}
+                  <button
+                    type="button"
+                    onClick={() => {
+                      setMotBatmans(null);
+                      setPickerMode('sideline');
+                    }}
+                    className="px-2.5 py-1.5 rounded-xl bg-surface-800 hover:bg-surface-700 border border-surface-700 text-slate-200 text-[11px] font-bold"
+                  >
+                    + Buscar Sideline
+                  </button>
+                </div>
+              </div>
+
+              {(activeTeam.sideline?.length ?? 0) > 0 && (
+                <div className="space-y-1.5">
+                  {activeTeam.sideline!.map((sl) => (
+                    <div
+                      key={sl.instanceId}
+                      className="flex items-center justify-between gap-2.5 p-2 rounded-xl bg-surface-900 border border-indigo-500/25 text-xs"
+                    >
+                      <div className="flex items-center gap-2.5 min-w-0">
+                        <FigureThumbnail
+                          src={customPhotos[sl.unitId] || sl.imageUrl}
+                          name={sl.name}
+                          code={sl.unitCode}
+                          size="sm"
+                        />
+                        <div className="min-w-0">
+                          <Link
+                            href={`/unit?id=${encodeURIComponent(sl.unitId)}`}
+                            className="font-bold text-white hover:text-indigo-300 truncate block"
+                          >
+                            {sl.name}
+                          </Link>
+                          <p className="text-[10px] text-slate-400 font-mono">
+                            {sl.unitCode} · Línea {sl.selectedPoints} pts (C{sl.startingClick})
+                          </p>
+                        </div>
+                      </div>
+                      <div className="flex items-center gap-2 shrink-0">
+                        <span className="px-2 py-0.5 rounded-md bg-indigo-500/20 border border-indigo-400/40 text-indigo-200 font-mono text-[10px] font-black">
+                          0 pts (Sideline)
+                        </span>
+                        <button
+                          type="button"
+                          onClick={() => removeSidelineFromTeam(activeTeam.id, sl.instanceId)}
+                          className="p-1 rounded-lg hover:bg-rose-950 text-slate-400 hover:text-rose-400"
+                          title="Quitar de Sideline"
+                        >
+                          <Trash2 className="w-3.5 h-3.5" />
+                        </button>
+                      </div>
+                    </div>
+                  ))}
+                </div>
+              )}
+            </div>
+
+            {/* Team Equipment / Weapons (Paid or Free 0 pts) */}
+            <div className="p-3.5 rounded-xl bg-surface-950 border border-amber-500/35 space-y-2.5">
+              <div className="flex flex-wrap items-center justify-between gap-2">
+                <div>
+                  <h3 className="text-xs font-black uppercase tracking-wider text-amber-300 flex items-center gap-1.5">
+                    <Backpack className="w-3.5 h-3.5" /> Equipamiento / Armas ({activeTeam.equipment?.length ?? 0}) · {equipmentPoints} pts
+                  </h3>
+                  <p className="text-[11px] text-slate-400">
+                    Agregá armas u objetos equipables (consumiendo puntos o marcados como <strong>Gratis 0 pts</strong>) y pre-equipalos a tus figuras.
+                  </p>
+                </div>
+                <button
+                  type="button"
+                  onClick={() => setPickerMode('equipment')}
+                  className="px-2.5 py-1.5 rounded-xl bg-amber-500/20 hover:bg-amber-500/35 border border-amber-400/50 text-amber-200 text-[11px] font-bold"
+                >
+                  + Agregar Armas / Equipo
+                </button>
+              </div>
+
+              {(activeTeam.equipment?.length ?? 0) > 0 && (
+                <div className="space-y-2">
+                  {activeTeam.equipment!.map((eq) => (
+                    <div
+                      key={eq.id}
+                      className="p-2.5 rounded-xl bg-surface-900 border border-amber-500/25 flex flex-wrap items-center justify-between gap-2 text-xs"
+                    >
+                      <div className="flex items-center gap-2 min-w-0 flex-1">
+                        {eq.imageUrl && (
+                          <FigureThumbnail
+                            src={eq.imageUrl}
+                            name={eq.name}
+                            code={eq.unitCode}
+                            size="xs"
+                          />
+                        )}
+                        <div className="min-w-0">
+                          <p className="font-bold text-amber-200">{eq.name}</p>
+                          <p className="text-[11px] text-slate-300 whitespace-pre-line break-words leading-snug">
+                            {getReadableSpanishText(eq.effect, eq.effect)}
+                          </p>
+                        </div>
+                      </div>
+
+                      <div className="flex flex-wrap items-center gap-1.5 shrink-0">
+                        <select
+                          value={eq.assignedToInstanceId ?? ''}
+                          onChange={(e) =>
+                            assignEquipmentToMember(activeTeam.id, eq.id, e.target.value || undefined)
+                          }
+                          className="bg-surface-950 border border-surface-700 rounded-lg px-2 py-1 text-[11px] text-slate-200 max-w-[155px]"
+                          title="Asignar equipamiento a una figura al iniciar partida"
+                        >
+                          <option value="">En reserva / Mapa</option>
+                          {activeTeam.members.map((m) => (
+                            <option key={m.instanceId} value={m.instanceId}>
+                              Equipado: {m.name}
+                            </option>
+                          ))}
+                        </select>
+                        <button
+                          type="button"
+                          onClick={() => toggleEquipmentFree(activeTeam.id, eq.id)}
+                          className={`px-2 py-1 rounded-lg border text-[10px] font-mono font-black transition ${
+                            eq.freeCost
+                              ? 'bg-emerald-500/20 border-emerald-400/60 text-emerald-300'
+                              : 'bg-amber-500/20 border-amber-400/60 text-amber-200'
+                          }`}
+                          title="Alternar entre consumir puntos de equipo o Gratis (0 pts)"
+                        >
+                          {eq.freeCost ? 'GRATIS (0 pts)' : `${eq.points} pts`}
+                        </button>
+                        <button
+                          type="button"
+                          onClick={() => removeEquipmentFromTeam(activeTeam.id, eq.id)}
+                          className="p-1 rounded-lg hover:bg-rose-950 text-slate-400 hover:text-rose-400"
+                          title="Quitar equipamiento"
+                        >
+                          <Trash2 className="w-3.5 h-3.5" />
+                        </button>
+                      </div>
+                    </div>
+                  ))}
+                </div>
+              )}
+            </div>
 
             {/* Launch Match + Offline Tournament Cache Buttons */}
             <div className="grid grid-cols-1 sm:grid-cols-12 gap-2.5">
@@ -602,114 +954,354 @@ export function TeamBuilder({ units }: TeamBuilderProps) {
             </div>
           </section>
 
-          {/* Right Panel: Quick Unit Picker + Remaining Points Assistant */}
+          {/* Right Panel: Quick Unit Picker (Main Force / Sideline 0 pts / Equipment) */}
           <section className="lg:col-span-5 bg-surface-900 border border-surface-700/80 rounded-2xl p-4 space-y-3">
-            <div className="flex flex-wrap items-center justify-between gap-2">
-              <h2 className="font-black text-sm uppercase tracking-wider text-sky-400">
-                Agregar Figuras ({activeTeam.format})
-              </h2>
-              <div className="flex items-center gap-1.5">
-                <button
-                  type="button"
-                  onClick={() => setPickerOnlyCustom((v) => !v)}
-                  className={`inline-flex items-center gap-1 px-2.5 py-1 rounded-lg border text-[11px] font-bold transition ${
-                    pickerOnlyCustom
-                      ? 'bg-purple-500/20 border-purple-400 text-purple-200'
-                      : 'bg-surface-950 border-surface-700 text-slate-400 hover:text-white'
-                  }`}
-                >
-                  Emuladas ({customUnits.length})
-                </button>
-                <button
-                  type="button"
-                  onClick={() => setPickerOnlyOwned((v) => !v)}
-                  className={`inline-flex items-center gap-1 px-2.5 py-1 rounded-lg border text-[11px] font-bold transition ${
-                    pickerOnlyOwned
-                      ? 'bg-emerald-500/20 border-emerald-400 text-emerald-200'
-                      : 'bg-surface-950 border-surface-700 text-slate-400 hover:text-white'
-                  }`}
-                >
-                  <Briefcase className="w-3 h-3" />
-                  Maletín ({ownedUnitIds.length})
-                </button>
-              </div>
-            </div>
-
-            {/* Remaining Points Theme Assistant */}
-            {remainingPoints > 0 && (
+            {/* 3-Tab Picker Mode */}
+            <div className="grid grid-cols-3 gap-1 bg-surface-950 p-1 rounded-xl border border-surface-800">
               <button
                 type="button"
-                onClick={handleSuggestRemaining}
-                className={`w-full py-2 px-3 rounded-xl border text-xs font-bold flex items-center justify-between gap-2 transition ${
-                  suggestMode
-                    ? 'bg-amber-500/20 border-amber-400 text-amber-200'
-                    : 'bg-indigo-500/15 hover:bg-indigo-500/25 border-indigo-500/40 text-indigo-200'
+                onClick={() => {
+                  setPickerMode('main');
+                  setMotBatmans(null);
+                }}
+                className={`py-1.5 px-2 rounded-lg text-[11px] font-black transition ${
+                  pickerMode === 'main'
+                    ? 'bg-sky-500 text-slate-950'
+                    : 'text-slate-400 hover:text-white'
                 }`}
               >
-                <span className="flex items-center gap-1.5">
-                  {suggestLoading ? (
-                    <Loader2 className="w-3.5 h-3.5 animate-spin" />
-                  ) : (
-                    <Wand2 className="w-3.5 h-3.5" />
-                  )}
-                  {suggestMode
-                    ? `Mostrando sugerencias ≤ ${remainingPoints} pts${
-                        themeKeywordTarget ? ` (${themeKeywordTarget})` : ''
-                      }`
-                    : `Sugerir figuras (${
-                        themeKeywordTarget ? `${themeKeywordTarget} · ` : ''
-                      }≤ ${remainingPoints} pts)`}
-                </span>
-                {suggestMode && <X className="w-3.5 h-3.5" />}
+                + Fuerza
               </button>
-            )}
-
-            <div className="relative">
-              <Search className="w-4 h-4 text-slate-400 absolute left-3 top-1/2 -translate-y-1/2" />
-              <input
-                type="text"
-                value={pickerQuery}
-                onChange={(e) => setPickerQuery(e.target.value)}
-                placeholder="Buscar figura por nombre, código o keyword..."
-                className="w-full pl-9 pr-3 py-2 rounded-xl bg-surface-950 border border-surface-700 text-xs text-white focus:outline-none focus:border-sky-400"
-              />
+              <button
+                type="button"
+                onClick={() => setPickerMode('sideline')}
+                className={`py-1.5 px-2 rounded-lg text-[11px] font-black transition ${
+                  pickerMode === 'sideline'
+                    ? 'bg-indigo-500 text-white'
+                    : 'text-slate-400 hover:text-white'
+                }`}
+              >
+                🔄 Sideline (0)
+              </button>
+              <button
+                type="button"
+                onClick={() => setPickerMode('equipment')}
+                className={`py-1.5 px-2 rounded-lg text-[11px] font-black transition ${
+                  pickerMode === 'equipment'
+                    ? 'bg-amber-500 text-slate-950'
+                    : 'text-slate-400 hover:text-white'
+                }`}
+              >
+                🎒 Armas/Eq
+              </button>
             </div>
 
-            <div className="space-y-2 max-h-[520px] overflow-y-auto pr-1">
-              {pickerUnits.length === 0 ? (
-                <p className="text-xs text-slate-400 text-center py-6">
-                  {pickerOnlyOwned
-                    ? 'No hay figuras de Mi Maletín que coincidan. Marcá tus miniaturas desde el buscador.'
-                    : 'Sin resultados para este filtro.'}
-                </p>
-              ) : (
-                pickerUnits.slice(0, 80).map((u) => (
-                  <div
-                    key={u.id}
-                    className="p-2.5 rounded-xl bg-surface-950 border border-surface-800 flex items-center justify-between gap-2"
-                  >
-                    <div className="min-w-0">
-                      <p className="font-bold text-sm text-white truncate">{u.name}</p>
-                      <p className="text-[11px] text-slate-400 truncate">
-                        {u.unit_code} · {u.keywords.slice(0, 2).join(', ')}
-                      </p>
-                    </div>
-                    <div className="flex flex-wrap gap-1 shrink-0 justify-end">
-                      {u.point_values.map((pts, idx) => (
-                        <button
-                          key={`${u.id}-${pts}-${idx}`}
-                          type="button"
-                          onClick={() => addUnitToTeam(activeTeam.id, u, idx)}
-                          className="px-2 py-1 rounded-lg bg-emerald-600/20 hover:bg-emerald-500 text-emerald-300 hover:text-slate-950 border border-emerald-500/40 text-xs font-mono font-bold transition"
-                        >
-                          +{pts}
-                        </button>
-                      ))}
-                    </div>
+            {pickerMode !== 'equipment' ? (
+              <>
+                <div className="flex flex-wrap items-center justify-between gap-2">
+                  <h2 className="font-black text-xs uppercase tracking-wider text-sky-400">
+                    {pickerMode === 'sideline'
+                      ? 'Agregar a Sideline (No consume puntos)'
+                      : `Agregar a Fuerza (${activeTeam.format})`}
+                  </h2>
+                  <div className="flex items-center gap-1.5">
+                    {pickerMode === 'sideline' && (
+                      <button
+                        type="button"
+                        onClick={handleLoadReturnOfBruceBatmans}
+                        className="inline-flex items-center gap-1 px-2 py-1 rounded-lg bg-indigo-500/20 border border-indigo-400/60 text-indigo-200 text-[11px] font-bold"
+                      >
+                        🦇 Batmans MOT
+                      </button>
+                    )}
+                    <button
+                      type="button"
+                      onClick={() => setPickerOnlyCustom((v) => !v)}
+                      className={`inline-flex items-center gap-1 px-2 py-1 rounded-lg border text-[11px] font-bold transition ${
+                        pickerOnlyCustom
+                          ? 'bg-purple-500/20 border-purple-400 text-purple-200'
+                          : 'bg-surface-950 border-surface-700 text-slate-400 hover:text-white'
+                      }`}
+                    >
+                      Emuladas ({customUnits.length})
+                    </button>
+                    <button
+                      type="button"
+                      onClick={() => setPickerOnlyOwned((v) => !v)}
+                      className={`inline-flex items-center gap-1 px-2 py-1 rounded-lg border text-[11px] font-bold transition ${
+                        pickerOnlyOwned
+                          ? 'bg-emerald-500/20 border-emerald-400 text-emerald-200'
+                          : 'bg-surface-950 border-surface-700 text-slate-400 hover:text-white'
+                      }`}
+                    >
+                      <Briefcase className="w-3 h-3" />
+                      ({ownedUnitIds.length})
+                    </button>
                   </div>
-                ))
-              )}
-            </div>
+                </div>
+
+                {/* Remaining Points Theme Assistant */}
+                {pickerMode === 'main' && remainingPoints > 0 && (
+                  <button
+                    type="button"
+                    onClick={handleSuggestRemaining}
+                    className={`w-full py-2 px-3 rounded-xl border text-xs font-bold flex items-center justify-between gap-2 transition ${
+                      suggestMode
+                        ? 'bg-amber-500/20 border-amber-400 text-amber-200'
+                        : 'bg-indigo-500/15 hover:bg-indigo-500/25 border-indigo-500/40 text-indigo-200'
+                    }`}
+                  >
+                    <span className="flex items-center gap-1.5">
+                      {suggestLoading ? (
+                        <Loader2 className="w-3.5 h-3.5 animate-spin" />
+                      ) : (
+                        <Wand2 className="w-3.5 h-3.5" />
+                      )}
+                      {suggestMode
+                        ? `Mostrando sugerencias ≤ ${remainingPoints} pts${
+                            themeKeywordTarget ? ` (${themeKeywordTarget})` : ''
+                          }`
+                        : `Sugerir figuras (${
+                            themeKeywordTarget ? `${themeKeywordTarget} · ` : ''
+                          }≤ ${remainingPoints} pts)`}
+                    </span>
+                    {suggestMode && <X className="w-3.5 h-3.5" />}
+                  </button>
+                )}
+
+                <div className="relative">
+                  <Search className="w-4 h-4 text-slate-400 absolute left-3 top-1/2 -translate-y-1/2" />
+                  <input
+                    type="text"
+                    value={pickerQuery}
+                    onChange={(e) => {
+                      setMotBatmans(null);
+                      setPickerQuery(e.target.value);
+                    }}
+                    placeholder={
+                      pickerMode === 'sideline'
+                        ? 'Buscar figura para Sideline 0 pts (ej. Batman, Spider-Man)...'
+                        : 'Buscar figura por nombre, código o keyword...'
+                    }
+                    className="w-full pl-9 pr-3 py-2 rounded-xl bg-surface-950 border border-surface-700 text-xs text-white focus:outline-none focus:border-sky-400"
+                  />
+                </div>
+
+                <div className="space-y-2 max-h-[520px] overflow-y-auto pr-1">
+                  {pickerUnits.length === 0 ? (
+                    <p className="text-xs text-slate-400 text-center py-6">
+                      {pickerOnlyOwned
+                        ? 'No hay figuras de Mi Maletín que coincidan. Marcá tus miniaturas desde el buscador.'
+                        : 'Sin resultados para este filtro.'}
+                    </p>
+                  ) : (
+                    pickerUnits.slice(0, 80).map((u) => (
+                      <div
+                        key={u.id}
+                        className="p-2.5 rounded-xl bg-surface-950 border border-surface-800 hover:border-sky-500/40 transition flex items-center justify-between gap-2.5"
+                      >
+                        <div className="flex items-center gap-2.5 min-w-0">
+                          <FigureThumbnail
+                            src={customPhotos[u.id] || u.image_url}
+                            name={u.name}
+                            code={u.unit_code}
+                            size="md"
+                          />
+                          <div className="min-w-0">
+                            <Link
+                              href={`/unit?id=${encodeURIComponent(u.id)}`}
+                              className="font-bold text-sm text-white hover:text-sky-300 truncate block"
+                            >
+                              {u.name}
+                            </Link>
+                            <p className="text-[11px] text-slate-400 truncate">
+                              {u.unit_code} · {u.keywords.slice(0, 2).join(', ')}
+                            </p>
+                          </div>
+                        </div>
+                        <div className="flex flex-wrap gap-1 shrink-0 justify-end">
+                          {pickerMode === 'sideline' ? (
+                            <button
+                              type="button"
+                              onClick={() => addSidelineToTeam(activeTeam.id, u, 0)}
+                              className="px-2.5 py-1 rounded-lg bg-indigo-500/20 hover:bg-indigo-500 text-indigo-200 hover:text-white border border-indigo-400/50 text-xs font-bold transition"
+                            >
+                              + Sideline (0)
+                            </button>
+                          ) : (
+                            u.point_values.map((pts, idx) => (
+                              <button
+                                key={`${u.id}-${pts}-${idx}`}
+                                type="button"
+                                onClick={() => addUnitToTeam(activeTeam.id, u, idx)}
+                                title={`Agregar a ${pts} pts (Clic inicial ${u.starting_lines[idx] ?? 1})`}
+                                className="px-2 py-1 rounded-lg bg-emerald-600/20 hover:bg-emerald-500 text-emerald-300 hover:text-slate-950 border border-emerald-500/40 text-xs font-mono font-bold transition"
+                              >
+                                +{pts} (C{u.starting_lines[idx] ?? 1})
+                              </button>
+                            ))
+                          )}
+                        </div>
+                      </div>
+                    ))
+                  )}
+                </div>
+              </>
+            ) : (
+              /* Equipment / Weapons Catalog + Custom Creator */
+              <div className="space-y-3">
+                <div className="relative">
+                  <Search className="w-4 h-4 text-slate-400 absolute left-3 top-1/2 -translate-y-1/2" />
+                  <input
+                    type="text"
+                    value={pickerQuery}
+                    onChange={(e) => setPickerQuery(e.target.value)}
+                    placeholder="Buscar equipamiento real (ej. Batarang, Trick Arrow, Sword, Ring)..."
+                    className="w-full pl-9 pr-9 py-2 rounded-xl bg-surface-950 border border-surface-700 text-xs text-white focus:outline-none focus:border-amber-400"
+                  />
+                  {loadingEquipment && (
+                    <Loader2 className="w-4 h-4 text-amber-400 animate-spin absolute right-3 top-1/2 -translate-y-1/2" />
+                  )}
+                </div>
+
+                {/* Custom Weapon / Equipment Quick Creator */}
+                <div className="p-2.5 rounded-xl bg-surface-950 border border-amber-500/35 space-y-2 text-xs">
+                  <p className="font-black text-amber-300 text-[11px] uppercase">
+                    Crear arma / equipamiento personalizado
+                  </p>
+                  <div className="flex flex-wrap gap-1.5">
+                    <input
+                      type="text"
+                      value={customEqName}
+                      onChange={(e) => setCustomEqName(e.target.value)}
+                      placeholder="Nombre (ej. Espada, Batarang, Escudo)"
+                      className="flex-1 min-w-[140px] bg-surface-900 border border-surface-700 rounded-lg px-2 py-1 text-white"
+                    />
+                    <input
+                      type="number"
+                      min={0}
+                      max={100}
+                      value={customEqFree ? 0 : customEqPts}
+                      disabled={customEqFree}
+                      onChange={(e) => setCustomEqPts(Math.max(0, Number(e.target.value) || 0))}
+                      className="w-16 bg-surface-900 border border-surface-700 rounded-lg px-2 py-1 font-mono text-white disabled:opacity-40"
+                      title="Costo en puntos"
+                    />
+                    <label className="flex items-center gap-1 px-2 py-1 rounded-lg bg-surface-900 border border-surface-700 text-[11px] cursor-pointer">
+                      <input
+                        type="checkbox"
+                        checked={customEqFree}
+                        onChange={(e) => setCustomEqFree(e.target.checked)}
+                      />
+                      Gratis (0)
+                    </label>
+                  </div>
+                  <div className="flex flex-wrap gap-1.5">
+                    <select
+                      value={customEqSlot}
+                      onChange={(e) => setCustomEqSlot(e.target.value as PowerSlot | 'none')}
+                      className="bg-surface-900 border border-surface-700 rounded-lg px-2 py-1 text-white"
+                    >
+                      <option value="none">Sin mod. stat</option>
+                      <option value="speed">Velocidad</option>
+                      <option value="attack">Ataque</option>
+                      <option value="defense">Defensa</option>
+                      <option value="damage">Daño</option>
+                    </select>
+                    {customEqSlot !== 'none' && (
+                      <select
+                        value={customEqDelta}
+                        onChange={(e) => setCustomEqDelta(Number(e.target.value))}
+                        className="bg-surface-900 border border-surface-700 rounded-lg px-2 py-1 font-mono text-white"
+                      >
+                        <option value={1}>+1</option>
+                        <option value={2}>+2</option>
+                        <option value={-1}>-1</option>
+                      </select>
+                    )}
+                    <input
+                      type="text"
+                      value={customEqEffect}
+                      onChange={(e) => setCustomEqEffect(e.target.value)}
+                      placeholder="Efecto / poder que otorga"
+                      className="flex-1 min-w-[120px] bg-surface-900 border border-surface-700 rounded-lg px-2 py-1 text-white"
+                    />
+                    <button
+                      type="button"
+                      disabled={!customEqName.trim()}
+                      onClick={() => {
+                        addEquipmentToTeam(activeTeam.id, {
+                          name: customEqName.trim(),
+                          points: customEqFree ? 0 : customEqPts,
+                          freeCost: customEqFree,
+                          effect: customEqEffect.trim() || 'Equipamiento de equipo',
+                          modifiers:
+                            customEqSlot === 'none' ? {} : { [customEqSlot]: customEqDelta },
+                        });
+                        setCustomEqName('');
+                        setCustomEqEffect('');
+                      }}
+                      className="px-3 py-1 rounded-lg bg-amber-500 hover:bg-amber-400 disabled:opacity-40 text-slate-950 font-black"
+                    >
+                      Agregar
+                    </button>
+                  </div>
+                </div>
+
+                {/* Real HCUnits Equipment Results */}
+                <div className="space-y-2 max-h-[380px] overflow-y-auto pr-1">
+                  {equipmentCatalog.length === 0 && !loadingEquipment ? (
+                    <p className="text-xs text-slate-400 text-center py-6">
+                      Sin equipamiento encontrado para ese filtro. Podés crearlo arriba en 1 segundo.
+                    </p>
+                  ) : (
+                    equipmentCatalog.slice(0, 60).map((eq) => {
+                      const pts = eq.point_values[0] ?? 0;
+                      return (
+                        <div
+                          key={eq.id}
+                          className="p-2.5 rounded-xl bg-surface-950 border border-surface-800 hover:border-amber-500/40 transition flex items-center justify-between gap-2"
+                        >
+                          <div className="flex items-center gap-2 min-w-0">
+                            <FigureThumbnail
+                              src={eq.image_url}
+                              name={eq.name}
+                              code={eq.unit_code}
+                              size="sm"
+                            />
+                            <div className="min-w-0">
+                              <p className="font-bold text-xs text-white truncate">{eq.name}</p>
+                              <p className="text-[10px] text-slate-400 truncate">
+                                {eq.unit_code} · {eq.expansion_name}
+                              </p>
+                            </div>
+                          </div>
+                          <div className="flex items-center gap-1 shrink-0">
+                            {pts > 0 && (
+                              <button
+                                type="button"
+                                onClick={() => handleAddOfficialEquipment(eq, false)}
+                                className="px-2 py-1 rounded-lg bg-amber-500/20 hover:bg-amber-500 text-amber-200 hover:text-slate-950 border border-amber-400/50 text-[11px] font-mono font-bold"
+                              >
+                                +{pts} pts
+                              </button>
+                            )}
+                            <button
+                              type="button"
+                              onClick={() => handleAddOfficialEquipment(eq, true)}
+                              className="px-2 py-1 rounded-lg bg-emerald-500/20 hover:bg-emerald-500 text-emerald-200 hover:text-slate-950 border border-emerald-400/50 text-[11px] font-bold"
+                              title="Agregar sin consumir puntos de equipo (0 pts)"
+                            >
+                              +Gratis (0)
+                            </button>
+                          </div>
+                        </div>
+                      );
+                    })
+                  )}
+                </div>
+              </div>
+            )}
           </section>
         </div>
       )}

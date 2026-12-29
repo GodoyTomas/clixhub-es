@@ -5,9 +5,11 @@ import Link from 'next/link';
 import {
   ArrowLeft,
   ArrowLeftRight,
+  Bot,
   Briefcase,
   Crosshair,
   Languages,
+  Loader2,
   Plus,
   Shield,
   Sparkles,
@@ -16,9 +18,10 @@ import {
 } from 'lucide-react';
 import { TEAM_ABILITIES } from '@/data/rules-data';
 import { useApp } from '@/context/AppContext';
-import { translateHeroClixOffline } from '@/lib/translator';
+import { getReadableSpanishText, translateHeroClixOffline, translateImprovedCode } from '@/lib/translator';
 import { Unit } from '@/types/heroclix';
 import { FigurePhoto } from './FigurePhoto';
+import { FigureThumbnail } from './FigureThumbnail';
 import { InteractiveDial } from './InteractiveDial';
 
 interface UnitDetailViewProps {
@@ -67,10 +70,11 @@ export function UnitDetailView({ unit }: UnitDetailViewProps) {
   const isFav = favoriteUnitIds.includes(unit.id);
   const isComparing = compareUnitIds.includes(unit.id);
 
-  // Offline HeroClix glossary translation trigger
+  // Offline + optional AI natural translation trigger
   const [liveTranslations, setLiveTranslations] = useState<
     Record<string, { text: string; provider: string }>
   >({});
+  const [translatingAiKey, setTranslatingAiKey] = useState<string | null>(null);
 
   const handleTranslateAbility = (key: string, englishText: string) => {
     const res = translateHeroClixOffline(englishText);
@@ -78,6 +82,31 @@ export function UnitDetailView({ unit }: UnitDetailViewProps) {
       ...prev,
       [key]: { text: res.translated, provider: 'glosario offline' },
     }));
+  };
+
+  const handleTranslateAbilityAi = async (key: string, englishText: string) => {
+    setTranslatingAiKey(key);
+    try {
+      const resp = await fetch('/api/translate', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ text: englishText, useAi: true }),
+      });
+      if (resp.ok) {
+        const data = await resp.json();
+        setLiveTranslations((prev) => ({
+          ...prev,
+          [key]: {
+            text: data.translated,
+            provider: data.provider === 'ai-enhanced' ? 'IA natural' : 'glosario offline',
+          },
+        }));
+      }
+    } catch {
+      handleTranslateAbility(key, englishText);
+    } finally {
+      setTranslatingAiKey(null);
+    }
   };
 
   const resolvedTeamAbilities = unit.team_abilities
@@ -278,12 +307,16 @@ export function UnitDetailView({ unit }: UnitDetailViewProps) {
                           key={c}
                           className="text-[11px] font-mono px-2 py-0.5 rounded bg-surface-800 text-slate-200"
                         >
-                          {c}
+                          {langMode === 'en' ? c : translateImprovedCode(c)}
                         </span>
                       ))}
                     </div>
                     {(langMode === 'es' || langMode === 'dual') && (
-                      <p className="text-sm text-slate-200">{imp.description_es}</p>
+                      <p className="text-sm text-slate-200 whitespace-pre-line break-words">
+                        {imp.type === 'movement'
+                          ? `Movimiento Mejorado: ignora ${imp.codes.map(translateImprovedCode).join(', ')} al moverse.`
+                          : `Puntería Mejorada: ignora ${imp.codes.map(translateImprovedCode).join(', ')} al trazar línea de visión.`}
+                      </p>
                     )}
                     {(langMode === 'en' || langMode === 'dual') && (
                       <p className="text-xs text-slate-400 italic">EN: {imp.description_en}</p>
@@ -307,7 +340,8 @@ export function UnitDetailView({ unit }: UnitDetailViewProps) {
               <div className="space-y-3">
                 {unit.traits.map((trait) => {
                   const live = liveTranslations[trait.id];
-                  const esText = live?.text ?? trait.description_es ?? trait.description_en;
+                  const esText =
+                    live?.text ?? getReadableSpanishText(trait.description_en, trait.description_es);
 
                   return (
                     <div
@@ -323,18 +357,36 @@ export function UnitDetailView({ unit }: UnitDetailViewProps) {
                             </span>
                           )}
                         </h3>
-                        <button
-                          type="button"
-                          onClick={() => handleTranslateAbility(trait.id, trait.description_en)}
-                          className="inline-flex items-center gap-1 text-[11px] font-semibold px-2.5 py-1 rounded-lg bg-surface-800 hover:bg-surface-700 text-sky-300 border border-surface-700 transition"
-                        >
-                          <Languages className="w-3 h-3" />
-                          Glosario ES
-                        </button>
+                        <div className="flex items-center gap-1.5">
+                          <button
+                            type="button"
+                            disabled={translatingAiKey === trait.id}
+                            onClick={() => handleTranslateAbilityAi(trait.id, trait.description_en)}
+                            className="inline-flex items-center gap-1 text-[11px] font-semibold px-2.5 py-1 rounded-lg bg-purple-500/20 hover:bg-purple-500/35 text-purple-200 border border-purple-400/50 transition"
+                            title="Mejorar traducción al español natural con IA"
+                          >
+                            {translatingAiKey === trait.id ? (
+                              <Loader2 className="w-3 h-3 animate-spin" />
+                            ) : (
+                              <Bot className="w-3 h-3" />
+                            )}
+                            IA ES
+                          </button>
+                          <button
+                            type="button"
+                            onClick={() => handleTranslateAbility(trait.id, trait.description_en)}
+                            className="inline-flex items-center gap-1 text-[11px] font-semibold px-2.5 py-1 rounded-lg bg-surface-800 hover:bg-surface-700 text-sky-300 border border-surface-700 transition"
+                          >
+                            <Languages className="w-3 h-3" />
+                            Glosario ES
+                          </button>
+                        </div>
                       </div>
 
                       {(langMode === 'es' || langMode === 'dual') && (
-                        <p className="text-sm text-slate-200 leading-relaxed">{esText}</p>
+                        <p className="text-sm text-slate-200 leading-relaxed whitespace-pre-line break-words">
+                          {esText}
+                        </p>
                       )}
                       {live && (
                         <span className="inline-block text-[10px] font-mono text-emerald-400">
@@ -342,7 +394,7 @@ export function UnitDetailView({ unit }: UnitDetailViewProps) {
                         </span>
                       )}
                       {(langMode === 'en' || langMode === 'dual') && (
-                        <p className="text-xs text-slate-400 italic border-t border-surface-800 pt-2">
+                        <p className="text-xs text-slate-400 italic border-t border-surface-800 pt-2 whitespace-pre-line break-words">
                           EN: {trait.description_en}
                         </p>
                       )}
@@ -365,7 +417,8 @@ export function UnitDetailView({ unit }: UnitDetailViewProps) {
               <div className="space-y-3">
                 {unit.special_powers.map((sp) => {
                   const live = liveTranslations[sp.id];
-                  const esText = live?.text ?? sp.description_es ?? sp.description_en;
+                  const esText =
+                    live?.text ?? getReadableSpanishText(sp.description_en, sp.description_es);
 
                   return (
                     <div
@@ -382,18 +435,36 @@ export function UnitDetailView({ unit }: UnitDetailViewProps) {
                             {sp.slot}
                           </span>
                         </div>
-                        <button
-                          type="button"
-                          onClick={() => handleTranslateAbility(sp.id, sp.description_en)}
-                          className="inline-flex items-center gap-1 text-[11px] font-semibold px-2.5 py-1 rounded-lg bg-surface-800 hover:bg-surface-700 text-sky-300 border border-surface-700 transition"
-                        >
-                          <Languages className="w-3 h-3" />
-                          Glosario ES
-                        </button>
+                        <div className="flex items-center gap-1.5">
+                          <button
+                            type="button"
+                            disabled={translatingAiKey === sp.id}
+                            onClick={() => handleTranslateAbilityAi(sp.id, sp.description_en)}
+                            className="inline-flex items-center gap-1 text-[11px] font-semibold px-2.5 py-1 rounded-lg bg-purple-500/20 hover:bg-purple-500/35 text-purple-200 border border-purple-400/50 transition"
+                            title="Mejorar traducción al español natural con IA"
+                          >
+                            {translatingAiKey === sp.id ? (
+                              <Loader2 className="w-3 h-3 animate-spin" />
+                            ) : (
+                              <Bot className="w-3 h-3" />
+                            )}
+                            IA ES
+                          </button>
+                          <button
+                            type="button"
+                            onClick={() => handleTranslateAbility(sp.id, sp.description_en)}
+                            className="inline-flex items-center gap-1 text-[11px] font-semibold px-2.5 py-1 rounded-lg bg-surface-800 hover:bg-surface-700 text-sky-300 border border-surface-700 transition"
+                          >
+                            <Languages className="w-3 h-3" />
+                            Glosario ES
+                          </button>
+                        </div>
                       </div>
 
                       {(langMode === 'es' || langMode === 'dual') && (
-                        <p className="text-sm text-slate-200 leading-relaxed">{esText}</p>
+                        <p className="text-sm text-slate-200 leading-relaxed whitespace-pre-line break-words">
+                          {esText}
+                        </p>
                       )}
                       {live && (
                         <span className="inline-block text-[10px] font-mono text-emerald-400">
@@ -442,6 +513,56 @@ export function UnitDetailView({ unit }: UnitDetailViewProps) {
                       {(langMode === 'en' || langMode === 'dual') && (
                         <p className="text-xs text-slate-400 italic">EN: {ta.description_en}</p>
                       )}
+                    </div>
+                  );
+                })}
+              </div>
+            </section>
+          )}
+
+          {/* Printed Card Bystanders (e.g. Morlun's Inheritors) */}
+          {unit.associated_bystanders && unit.associated_bystanders.length > 0 && (
+            <section className="bg-surface-900 border border-purple-500/40 rounded-2xl p-4 space-y-3">
+              <h2 className="text-sm font-black uppercase tracking-wider text-purple-300 flex items-center gap-2">
+                <Sparkles className="w-4 h-4" /> Bystanders Impresos en Carta ({unit.associated_bystanders.length})
+              </h2>
+              <div className="grid grid-cols-1 sm:grid-cols-2 gap-2.5">
+                {unit.associated_bystanders.map((bt) => {
+                  const c1 = bt.dial[0];
+                  return (
+                    <div
+                      key={bt.id}
+                      className="p-3 rounded-xl bg-surface-950 border border-surface-800 space-y-2"
+                    >
+                      <div className="flex items-center gap-2.5">
+                        <FigureThumbnail
+                          src={bt.image_url}
+                          name={bt.name}
+                          code={bt.unit_code}
+                          size="md"
+                        />
+                        <div className="min-w-0">
+                          <p className="font-black text-sm text-white">{bt.name}</p>
+                          <p className="text-[11px] font-mono text-slate-400">
+                            {bt.unit_code} · 0 PV al quedar KO
+                          </p>
+                          {c1 && (
+                            <p className="text-[11px] font-mono text-sky-300">
+                              VEL {c1.speed.value ?? '-'} · ATQ {c1.attack.value ?? '-'} · DEF{' '}
+                              {c1.defense.value ?? '-'} · DAÑ {c1.damage.value ?? '-'}
+                            </p>
+                          )}
+                        </div>
+                      </div>
+                      {bt.traits.map((tr) => (
+                        <p
+                          key={tr.id}
+                          className="text-xs text-slate-300 whitespace-pre-line break-words leading-relaxed"
+                        >
+                          <strong className="text-amber-300">{tr.name_en}:</strong>{' '}
+                          {getReadableSpanishText(tr.description_en, tr.description_es)}
+                        </p>
+                      ))}
                     </div>
                   );
                 })}
