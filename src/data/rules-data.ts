@@ -227,6 +227,32 @@ export const RULE_SECTIONS: RuleSection[] = [
     version: RULES_VERSION,
     updated_at: RULES_UPDATED_AT,
   },
+  {
+    id: 'core-first-turn-immunity',
+    category: 'core',
+    section_number: '1.4',
+    title_en: 'First Turn Immunity (14.1), One Non-FREE Action Per Character & Effect Durations',
+    title_es: 'Inmunidad de Primer Turno (Regla 14.1), 1 Acción por Figura y Duración de Efectos',
+    summary_es: 'En los Turnos 1 y 2 las figuras que siguen en su zona de inicio son INMUNES a ataques y efectos; cada figura solo puede hacer 1 acción no-FREE por turno; Poison requiere no haberse movido; Outwit y Perplex duran hasta tu próximo turno.',
+    content_en:
+      '- First Turn Immunity (Section 14.1): Until both players have completed their first turn (Turns 1 and 2), every character has Immune (cannot be targeted by attacks, opposing effects, or even unavoidable damage) unless it leaves its starting area.\n- One Non-FREE Action Per Character: Each character may be given at most one non-FREE action (MOVE, POWER, CLOSE, RANGE) per turn, regardless of whether it started with 0 or 1 action token.\n- Poison (27.2j): FREE action usable only if the character has not moved or been placed this turn; deals 1 normal damage (reduced by Toughness/Invulnerability/etc.) to adjacent opposing characters.\n- Until Your Next Turn (20.3): Temporary effects like Outwit and Perplex remain active through the opponent\'s turn and expire automatically at the beginning of your next turn.',
+    content_es:
+      '• Inmunidad de Primer Turno (Regla 14.1): Hasta que ambos jugadores completen su primer turno (Turnos 1 y 2), cada figura que permanezca en su zona de inicio tiene Inmunidad total (no puede ser objetivo de ataques, Outwit, Poison, Force Blast ni daño inevitable). En el Turno 1 el primer jugador solo se posiciona; en el Turno 2 el segundo jugador solo puede atacar figuras del J1 que hayan salido de su zona de inicio. Desde el Turno 3 la inmunidad expira para todos.\n• 1 Acción No-FREE por Personaje por Turno (Regla 1.1): Cada figura puede realizar como máximo UNA acción no-FREE por turno (MOVE, POWER, CLOSE o RANGE), aunque haya empezado con 0 fichas; luego solo puede usar acciones FREE.\n• Veneno (Poison · Regla 27.2j): Solo puede activarse como acción FREE si la figura NO se movió ni fue colocada en este turno, e inflige 1 de daño normal (reducido por Dureza/Invulnerabilidad).\n• Duración "hasta tu próximo turno" (Regla 20.3): Outwit y Perplex se mantienen durante el turno rival y expiran automáticamente al comenzar tu próximo turno.',
+    keywords: [
+      'first turn immunity',
+      'inmunidad de primer turno',
+      'turno 1',
+      'zona de inicio',
+      '1 accion',
+      'poison',
+      'veneno',
+      'outwit',
+      'perplex',
+      'duracion',
+    ],
+    version: RULES_VERSION,
+    updated_at: RULES_UPDATED_AT,
+  },
 ];
 
 export const TEAM_ABILITIES: TeamAbility[] = [

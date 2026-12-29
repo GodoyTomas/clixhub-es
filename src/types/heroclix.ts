@@ -240,6 +240,14 @@ export interface SpecialCounter {
   count: number;
 }
 
+export interface TimedUnitEffect {
+  id: string;
+  kind: 'outwit' | 'perplex';
+  slot: PowerSlot;
+  delta?: number;
+  expiresOnPlayerId: 'p1' | 'p2';
+}
+
 export interface MatchUnitState {
   instanceId: string;
   unitId: string;
@@ -251,6 +259,8 @@ export interface MatchUnitState {
   currentClick: number; // not present in dial means KO
   actionTokens: 0 | 1 | 2;
   actedThisTurn?: boolean;
+  movedThisTurn?: boolean;
+  leftStartingArea?: boolean;
   usedFreePowersThisTurn?: string[];
   isKO: boolean;
   isGenerated?: boolean;
@@ -258,6 +268,7 @@ export interface MatchUnitState {
   generatedBy?: string;
   modifiers?: MatchStatModifiers;
   outwittedSlots?: PowerSlot[];
+  timedEffects?: TimedUnitEffect[];
   inHindering?: boolean;
   equippedItems?: EquippedItem[];
   inheritedAbilities?: InheritedAbility[];

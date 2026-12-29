@@ -10,11 +10,13 @@ import {
   calculateThemeTeam,
   describeClickPowersSummary,
   detectTextRollHint,
+  expireEffectsForPlayerTurn,
   flipCoin,
   getAvailableUnitActions,
   getEffectiveCombatStats,
   getMaxClickNumber,
   getPreviousValidClick,
+  isUnitFirstTurnImmune,
   POINT_LIMIT_OPTIONS,
   rollMultiDice,
 } from '../src/lib/match-rules';
@@ -605,4 +607,118 @@ test('translateWithGlossary limpia markup HCUnits y traduce cartas modernas comp
 
   assert.equal(translateImprovedCode('outdoor_blocking'), 'terreno bloqueante exterior');
   assert.equal(translateImprovedCode('elevated'), 'terreno elevado');
+});
+
+test('Regla 14.1 (First Turn Immunity), 1 acción no-FREE por figura, Poison tras moverse y expiración de Outwit/Perplex', () => {
+  const unit = SEED_UNITS[0]; // Black Panther C1: Charge, Outwit
+  const baseState: MatchUnitState = {
+    instanceId: 't1-bp',
+    unitId: unit.id,
+    name: unit.name,
+    points: 60,
+    startingClick: 1,
+    currentClick: 1,
+    actionTokens: 0,
+    actedThisTurn: false,
+    movedThisTurn: false,
+    leftStartingArea: false,
+    isKO: false,
+  };
+
+  // 1. Inmunidad de Primer Turno: en Turno 1 toda figura en zona de inicio es inmune; en Turno 3 expira
+  assert.equal(isUnitFirstTurnImmune(baseState, 1), true);
+  assert.equal(isUnitFirstTurnImmune({ ...baseState, leftStartingArea: true }, 2), false);
+  assert.equal(isUnitFirstTurnImmune(baseState, 3), false);
+
+  // En Turno 1: MOVE permitido, pero CLOSE / Charge / Outwit bloqueados por First Turn Immunity!
+  const turn1Actions = getAvailableUnitActions(unit, baseState, {
+    phase: 'actions',
+    turnNumber: 1,
+    actionsUsed: 0,
+    actionLimit: 3,
+    hasLivingEnemies: true,
+    hasTargetableEnemies: false,
+  });
+  assert.equal(turn1Actions.find((a) => a.id === 'move')?.canExecute, true);
+  assert.equal(turn1Actions.find((a) => a.id === 'close_attack')?.canExecute, false);
+  assert.equal(turn1Actions.find((a) => a.id === 'charge')?.canExecute, false);
+  assert.equal(turn1Actions.find((a) => a.id === 'outwit')?.canExecute, false);
+  assert.match(
+    turn1Actions.find((a) => a.id === 'close_attack')?.disabledReason ?? '',
+    /Inmunidad de Primer Turno/i
+  );
+
+  // En Turno 2 si algún rival salió de su zona de inicio (hasTargetableEnemies: true), sí se puede atacar
+  const turn2Actions = getAvailableUnitActions(unit, baseState, {
+    phase: 'actions',
+    turnNumber: 2,
+    actionsUsed: 0,
+    actionLimit: 3,
+    hasLivingEnemies: true,
+    hasTargetableEnemies: true,
+  });
+  assert.equal(turn2Actions.find((a) => a.id === 'close_attack')?.canExecute, true);
+
+  // 2. Regla de 1 acción no-FREE por personaje por turno: con actedThisTurn=true (aunque tenga 1 ficha), MOVE/CLOSE bloqueados pero Outwit (FREE) habilitado
+  const afterMoveActions = getAvailableUnitActions(
+    unit,
+    { ...baseState, actionTokens: 1, actedThisTurn: true, movedThisTurn: true },
+    {
+      phase: 'actions',
+      turnNumber: 3,
+      actionsUsed: 1,
+      actionLimit: 3,
+      hasLivingEnemies: true,
+      hasTargetableEnemies: true,
+    }
+  );
+  assert.equal(afterMoveActions.find((a) => a.id === 'move')?.canExecute, false);
+  assert.equal(afterMoveActions.find((a) => a.id === 'close_attack')?.canExecute, false);
+  assert.match(
+    afterMoveActions.find((a) => a.id === 'close_attack')?.disabledReason ?? '',
+    /única acción no-FREE/i
+  );
+  assert.equal(afterMoveActions.find((a) => a.id === 'outwit')?.canExecute, true);
+
+  // 3. Poison bloqueado si movedThisTurn=true (Regla 27.2j)
+  const poisonUnit = {
+    ...unit,
+    dial: [
+      {
+        ...unit.dial[0],
+        attack: { value: 10, color: 'orange' as const, power_id: 'poison' },
+      },
+    ],
+  };
+  const poisonAfterMove = getAvailableUnitActions(
+    poisonUnit,
+    { ...baseState, movedThisTurn: true },
+    { phase: 'actions', turnNumber: 3, hasLivingEnemies: true, hasTargetableEnemies: true }
+  );
+  assert.equal(poisonAfterMove.find((a) => a.id === 'poison')?.canExecute, false);
+  assert.match(poisonAfterMove.find((a) => a.id === 'poison')?.disabledReason ?? '', /ya se movió/i);
+
+  // 4. Expiración automática de Outwit y Perplex al volver el turno de quien los aplicó (Regla 20.3)
+  const afflicted: MatchUnitState[] = [
+    {
+      ...baseState,
+      modifiers: { speed: 0, attack: 1, defense: 0, damage: 0 },
+      outwittedSlots: ['defense'],
+      timedEffects: [
+        { id: 'e1', kind: 'perplex', slot: 'attack', delta: 1, expiresOnPlayerId: 'p1' },
+        { id: 'e2', kind: 'outwit', slot: 'defense', expiresOnPlayerId: 'p1' },
+      ],
+    },
+  ];
+  // Durante el turno de p2 NO expiran todavía
+  const onP2 = expireEffectsForPlayerTurn(afflicted, 'p2');
+  assert.equal(onP2.expiredCount, 0);
+  assert.equal(onP2.units[0].modifiers?.attack, 1);
+  assert.deepEqual(onP2.units[0].outwittedSlots, ['defense']);
+
+  // Al volver el turno de p1 SÍ expiran automáticamente
+  const onP1 = expireEffectsForPlayerTurn(onP2.units, 'p1');
+  assert.equal(onP1.expiredCount, 2);
+  assert.equal(onP1.units[0].modifiers?.attack, 0);
+  assert.deepEqual(onP1.units[0].outwittedSlots, []);
 });

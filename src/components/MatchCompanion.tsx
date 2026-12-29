@@ -60,12 +60,14 @@ import {
   calculateDefenderEffectiveDefense,
   ContextualUnitAction,
   describeClickPowersSummary,
+  expireEffectsForPlayerTurn,
   flipCoin,
   getActivePowerIds,
   getAvailableUnitActions,
   getEffectiveCombatStats,
   getMaxClickNumber,
   getPreviousValidClick,
+  isUnitFirstTurnImmune,
   rollDie,
 } from '@/lib/match-rules';
 import {
@@ -629,13 +631,19 @@ export function MatchCompanion({ units }: MatchCompanionProps) {
       ? getEffectiveCombatStats(activeUnitCatalog, validSelectedUnit)
       : null;
 
+  const targetableEnemies = opponentPlayer.units.filter(
+    (u) => !u.isKO && !isUnitFirstTurnImmune(u, matchSession.turnNumber)
+  );
+
   const contextualActions =
     activeUnitCatalog && validSelectedUnit && isSelectedOwnedByActivePlayer
       ? getAvailableUnitActions(activeUnitCatalog, validSelectedUnit, {
           phase: currentPhase,
+          turnNumber: matchSession.turnNumber,
           actionsUsed,
           actionLimit,
           hasLivingEnemies: opponentPlayer.units.some((u) => !u.isKO),
+          hasTargetableEnemies: targetableEnemies.length > 0,
           hasLivingAllies: activePlayer.units.some(
             (u) => !u.isKO && u.instanceId !== validSelectedUnit.instanceId
           ),
@@ -929,6 +937,10 @@ export function MatchCompanion({ units }: MatchCompanionProps) {
     if (usesPowerCost) {
       if (currentPhase !== 'actions') {
         showToast('Fuera de momento: este generador es acción POWER (solo en Fase 2 · Acciones)');
+        return;
+      }
+      if (sourceMu.actedThisTurn) {
+        showToast(`${sourceMu.name} ya realizó su única acción no-FREE en este turno`);
         return;
       }
       if (sourceMu.actionTokens >= 2) {
@@ -1824,6 +1836,13 @@ export function MatchCompanion({ units }: MatchCompanionProps) {
       const nextTokens = action.costsActionToken
         ? (Math.min(2, validSelectedUnit.actionTokens + 1) as 0 | 1 | 2)
         : validSelectedUnit.actionTokens;
+      const isMovementAction =
+        action.kind === 'MOVE' ||
+        action.id === 'move' ||
+        action.id === 'sidestep' ||
+        action.id === 'phasing_teleport';
+      const leavingStartingArea =
+        isMovementAction && matchSession.turnNumber <= 2 && !validSelectedUnit.leftStartingArea;
 
       updateUnitInAnyPlayer(
         validSelectedUnit.instanceId,
@@ -1831,6 +1850,8 @@ export function MatchCompanion({ units }: MatchCompanionProps) {
           ...u,
           actionTokens: nextTokens,
           actedThisTurn: action.costsActionToken ? true : u.actedThisTurn,
+          movedThisTurn: isMovementAction ? true : u.movedThisTurn,
+          leftStartingArea: isMovementAction ? true : u.leftStartingArea,
           usedFreePowersThisTurn: !action.costsActionToken
             ? Array.from(new Set([...(u.usedFreePowersThisTurn ?? []), action.id]))
             : u.usedFreePowersThisTurn,
@@ -1841,23 +1862,29 @@ export function MatchCompanion({ units }: MatchCompanionProps) {
             category: 'action',
             message: `${validSelectedUnit.name} ejecutó ${action.label}.${
               action.costsActionToken ? ` (+1 ficha → ${nextTokens})` : ' (Acción FREE)'
-            }`,
+            }${leavingStartingArea ? ' · Salió de zona de inicio (pierde Inmunidad T1).' : ''}`,
           },
         }
       );
-      showToast(`${validSelectedUnit.name}: ${action.label}`);
+      showToast(
+        leavingStartingArea
+          ? `${validSelectedUnit.name}: ${action.label} (salió de zona de inicio)`
+          : `${validSelectedUnit.name}: ${action.label}`
+      );
       return;
     }
 
     // Actions requiring target selection (Enemy / Ally / Any)
     setActiveAction(action);
     setUseBladesOpt(false);
-    const enemyLiving = opponentPlayer.units.filter((u) => !u.isKO);
+    const enemyEligible = opponentPlayer.units.filter(
+      (u) => !u.isKO && !isUnitFirstTurnImmune(u, matchSession.turnNumber)
+    );
     const allyLiving = activePlayer.units.filter(
       (u) => !u.isKO && u.instanceId !== validSelectedUnit.instanceId
     );
     if (action.requiresTarget === 'enemy') {
-      setSelectedTargetId(enemyLiving[0]?.instanceId ?? '');
+      setSelectedTargetId(enemyEligible[0]?.instanceId ?? '');
     } else if (action.requiresTarget === 'ally') {
       setSelectedTargetId(allyLiving[0]?.instanceId ?? validSelectedUnit.instanceId);
     } else {
@@ -1871,12 +1898,23 @@ export function MatchCompanion({ units }: MatchCompanionProps) {
 
     const targetUnitState = allUnitsFlat.find((u) => u.instanceId === selectedTargetId);
     if (!targetUnitState) {
-      showToast('Seleccioná una figura objetivo (podés cargar figuras del rival arriba)');
+      showToast('Seleccioná una figura objetivo válida');
       return;
     }
 
-    // 1. Outwit (FREE)
+    const isTargetEnemy = opponentPlayer.units.some(
+      (u) => u.instanceId === targetUnitState.instanceId
+    );
+    if (isTargetEnemy && isUnitFirstTurnImmune(targetUnitState, matchSession.turnNumber)) {
+      showToast(
+        `🛡️ ${targetUnitState.name} tiene Inmunidad de Primer Turno (Regla 14.1): sigue en su zona de inicio y no puede ser objetivo.`
+      );
+      return;
+    }
+
+    // 1. Outwit (FREE — lasts until activePlayerId's next turn!)
     if (activeAction.id === 'outwit') {
+      const effectId = `ef-ow-${Date.now()}`;
       mutateMatch(
         (c1, c2) => {
           const markUser = (u: MatchUnitState) =>
@@ -1893,6 +1931,15 @@ export function MatchCompanion({ units }: MatchCompanionProps) {
               ? {
                   ...u,
                   outwittedSlots: Array.from(new Set([...(u.outwittedSlots ?? []), outwitSlot])),
+                  timedEffects: [
+                    ...(u.timedEffects ?? []),
+                    {
+                      id: effectId,
+                      kind: 'outwit' as const,
+                      slot: outwitSlot,
+                      expiresOnPlayerId: activePlayerId,
+                    },
+                  ],
                 }
               : u;
           return {
@@ -1902,7 +1949,7 @@ export function MatchCompanion({ units }: MatchCompanionProps) {
         },
         {
           category: 'power',
-          message: `🚫 Outwit (${validSelectedUnit.name}): anuló ${SLOT_LABELS_ES[outwitSlot]} de ${targetUnitState.name}.`,
+          message: `🚫 Outwit (${validSelectedUnit.name}): anuló ${SLOT_LABELS_ES[outwitSlot]} de ${targetUnitState.name} (vence al iniciar tu próximo turno).`,
         }
       );
       showToast(`Outwit aplicado a ${SLOT_LABELS_ES[outwitSlot]} de ${targetUnitState.name}`);
@@ -1910,8 +1957,9 @@ export function MatchCompanion({ units }: MatchCompanionProps) {
       return;
     }
 
-    // 2. Perplex (FREE)
+    // 2. Perplex (FREE — lasts until activePlayerId's next turn!)
     if (activeAction.id === 'perplex') {
+      const effectId = `ef-px-${Date.now()}`;
       mutateMatch(
         (c1, c2) => {
           const markUser = (u: MatchUnitState) =>
@@ -1927,7 +1975,20 @@ export function MatchCompanion({ units }: MatchCompanionProps) {
             if (u.instanceId !== targetUnitState.instanceId) return u;
             const cur = u.modifiers ?? { ...EMPTY_MODIFIERS };
             const nextV = Math.max(-3, Math.min(3, (cur[perplexSlot] ?? 0) + perplexDelta));
-            return { ...u, modifiers: { ...cur, [perplexSlot]: nextV } };
+            return {
+              ...u,
+              modifiers: { ...cur, [perplexSlot]: nextV },
+              timedEffects: [
+                ...(u.timedEffects ?? []),
+                {
+                  id: effectId,
+                  kind: 'perplex' as const,
+                  slot: perplexSlot,
+                  delta: perplexDelta,
+                  expiresOnPlayerId: activePlayerId,
+                },
+              ],
+            };
           };
           return {
             p1: { ...c1, units: c1.units.map((u) => applyPerplex(markUser(u))) },
@@ -1938,7 +1999,7 @@ export function MatchCompanion({ units }: MatchCompanionProps) {
           category: 'power',
           message: `🎛️ Perplex (${validSelectedUnit.name}): ${
             perplexDelta > 0 ? '+1' : '-1'
-          } ${SLOT_LABELS_ES[perplexSlot]} a ${targetUnitState.name}.`,
+          } ${SLOT_LABELS_ES[perplexSlot]} a ${targetUnitState.name} (vence al iniciar tu próximo turno).`,
         }
       );
       showToast(
@@ -1948,13 +2009,18 @@ export function MatchCompanion({ units }: MatchCompanionProps) {
       return;
     }
 
-    // 3. Poison (FREE -> 1 damage to adjacent enemy)
+    // 3. Poison (FREE -> 1 NORMAL damage to adjacent enemy, reduced by Toughness/Invuln!)
     if (activeAction.id === 'poison') {
       updateUnitInAnyPlayer(validSelectedUnit.instanceId, (u) => ({
         ...u,
         usedFreePowersThisTurn: Array.from(new Set([...(u.usedFreePowersThisTurn ?? []), 'poison'])),
       }));
-      applyDamageWithStop(targetUnitState, 1, `Veneno de ${validSelectedUnit.name}`);
+      handleApplyExternalDamage(
+        targetUnitState,
+        1,
+        'normal',
+        `Veneno de ${validSelectedUnit.name}`
+      );
       setActiveAction(null);
       return;
     }
@@ -2015,21 +2081,33 @@ export function MatchCompanion({ units }: MatchCompanionProps) {
       return;
     }
 
-    // 6. Telekinesis (POWER)
+    // 6. Telekinesis (POWER — marks target as placed/moved & outside starting area!)
     if (activeAction.id === 'telekinesis') {
-      updateUnitInAnyPlayer(
-        validSelectedUnit.instanceId,
-        (u) => ({
-          ...u,
-          actionTokens: Math.min(2, u.actionTokens + 1) as 0 | 1 | 2,
-          actedThisTurn: true,
-        }),
+      mutateMatch(
+        (c1, c2) => {
+          const applyTk = (u: MatchUnitState) => {
+            let next = u;
+            if (u.instanceId === validSelectedUnit.instanceId) {
+              next = {
+                ...next,
+                actionTokens: Math.min(2, next.actionTokens + 1) as 0 | 1 | 2,
+                actedThisTurn: true,
+              };
+            }
+            if (u.instanceId === targetUnitState.instanceId) {
+              next = { ...next, movedThisTurn: true, leftStartingArea: true };
+            }
+            return next;
+          };
+          return {
+            p1: { ...c1, units: c1.units.map(applyTk) },
+            p2: { ...c2, units: c2.units.map(applyTk) },
+            actionsUsedDelta: 1,
+          };
+        },
         {
-          actionsUsedDelta: 1,
-          log: {
-            category: 'power',
-            message: `🌀 Telequinesis (${validSelectedUnit.name}): reposicionó a ${targetUnitState.name} en rango mínimo 4.`,
-          },
+          category: 'power',
+          message: `🌀 Telequinesis (${validSelectedUnit.name}): colocó a ${targetUnitState.name} en rango mínimo 4 (cuenta como colocada este turno).`,
         }
       );
       showToast(`Telequinesis aplicada sobre ${targetUnitState.name}`);
@@ -2082,14 +2160,20 @@ export function MatchCompanion({ units }: MatchCompanionProps) {
     }
     const rawDamage = baseRawDamage + (isCrit ? 1 : 0);
 
-    // Assign action token to attacker now!
+    // Assign action token to attacker now (and mark movedThisTurn + leftStartingArea if Charge/Running Shot/Hypersonic)!
     const nextTokens = Math.min(2, validSelectedUnit.actionTokens + 1) as 0 | 1 | 2;
+    const attackIncludedMove =
+      activeAction.id === 'charge' ||
+      activeAction.id === 'running_shot' ||
+      activeAction.id === 'hypersonic_speed';
     updateUnitInAnyPlayer(
       validSelectedUnit.instanceId,
       (u) => ({
         ...u,
         actionTokens: nextTokens,
         actedThisTurn: true,
+        movedThisTurn: attackIncludedMove ? true : u.movedThisTurn,
+        leftStartingArea: attackIncludedMove ? true : u.leftStartingArea,
       }),
       {
         actionsUsedDelta: 1,
@@ -2345,21 +2429,45 @@ export function MatchCompanion({ units }: MatchCompanionProps) {
     );
   };
 
-  // Phase 3: Real Clearing + Pass Turn to Opponent Player!
+  // Phase 3: Real Clearing + Automatic Expiration of "Until Your Next Turn" Effects + Smart Phase Auto-Flow!
   const handleEndTurnAndClear = () => {
     const clearResult = applyClearingPhase(activePlayer.units);
     const nextPlayerId: 'p1' | 'p2' = activePlayerId === 'p1' ? 'p2' : 'p1';
     const nextPlayerName = nextPlayerId === 'p1' ? p1.name : p2.name;
+    const nextTurnNum = matchSession.turnNumber + 1;
 
+    // Check whether the incoming player has ANY Beginning-of-Turn triggers (Leadership, Willpower with tokens, or Return of Bruce Wayne!)
+    const nextHasBeginningTriggers = opponentPlayer.units.some((mu) => {
+      if (mu.isKO) return false;
+      const cat = unitMap.get(mu.unitId);
+      if (!cat) return false;
+      const click = cat.dial.find((d) => d.click === mu.currentClick) ?? null;
+      const activeP = getActivePowerIds(click, mu.outwittedSlots);
+      if (activeP.damage === 'leadership') return true;
+      if (activeP.defense === 'willpower' && mu.actionTokens > 0) return true;
+      const swap = detectSpecialMechanics(cat).sidelineSwap;
+      if (swap && swap.timing === 'beginning') return true;
+      return false;
+    });
+    const nextPhase: MatchPhase = nextHasBeginningTriggers ? 'beginning' : 'actions';
+
+    let expiredTotal = 0;
     mutateMatch(
-      (c1, c2) => ({
-        p1: activePlayerId === 'p1' ? { ...c1, units: clearResult.units } : c1,
-        p2: activePlayerId === 'p2' ? { ...c2, units: clearResult.units } : c2,
-        nextActivePlayerId: nextPlayerId,
-        nextPhase: 'beginning',
-        incrementTurn: true,
-        resetActionsUsed: true,
-      }),
+      (c1, c2) => {
+        const afterClearP1 = activePlayerId === 'p1' ? clearResult.units : c1.units;
+        const afterClearP2 = activePlayerId === 'p2' ? clearResult.units : c2.units;
+        const exp1 = expireEffectsForPlayerTurn(afterClearP1, nextPlayerId);
+        const exp2 = expireEffectsForPlayerTurn(afterClearP2, nextPlayerId);
+        expiredTotal = exp1.expiredCount + exp2.expiredCount;
+        return {
+          p1: { ...c1, units: exp1.units },
+          p2: { ...c2, units: exp2.units },
+          nextActivePlayerId: nextPlayerId,
+          nextPhase,
+          incrementTurn: true,
+          resetActionsUsed: true,
+        };
+      },
       {
         category: 'turn',
         playerName: nextPlayerName,
@@ -2367,7 +2475,15 @@ export function MatchCompanion({ units }: MatchCompanionProps) {
           clearResult.clearedCount > 0
             ? `${clearResult.clearedCount} figura(s) limpiada(s) (${clearResult.clearedNames.join(', ')})`
             : 'ninguna figura limpiada'
-        }. → Turno #${matchSession.turnNumber + 1} de ${nextPlayerName}.`,
+        }.${
+          expiredTotal > 0 ? ` ⏱️ Expiraron ${expiredTotal} efecto(s) Outwit/Perplex de ${nextPlayerName}.` : ''
+        }${
+          nextTurnNum === 3
+            ? ' ⚔️ ¡Fin de Inmunidad de Primer Turno! Todas las figuras ya son atacables.'
+            : ''
+        } → Turno #${nextTurnNum} de ${nextPlayerName} (${
+          nextPhase === 'beginning' ? 'Fase 1: Inicio' : 'Directo a Fase 2: Acciones'
+        }).`,
       }
     );
 
@@ -2378,7 +2494,11 @@ export function MatchCompanion({ units }: MatchCompanionProps) {
     if (nextFirstLiving) setSelectedInstanceId(nextFirstLiving.instanceId);
 
     showToast(
-      `Turno #${matchSession.turnNumber + 1}: ${nextPlayerName} (${clearResult.clearedCount} limpiada/s)`
+      nextTurnNum === 3
+        ? `⚔️ Turno #3 (${nextPlayerName}): ¡Fin de Inmunidad de Primer Turno!`
+        : `Turno #${nextTurnNum}: ${nextPlayerName} (${
+            nextPhase === 'beginning' ? 'revisá Inicio de Turno' : 'listo para Acciones'
+          })`
     );
   };
 
@@ -2474,22 +2594,27 @@ export function MatchCompanion({ units }: MatchCompanionProps) {
     willpowerUnits.filter((u) => !u.usedFreePowersThisTurn?.includes('willpower')).length +
     beginningSwapUnits.filter(({ mu }) => !mu.usedFreePowersThisTurn?.includes('sideline_swap'))
       .length;
-  const readyActiveUnits = activePlayer.units.filter((u) => !u.isKO && u.actionTokens < 2);
+  const readyActiveUnits = activePlayer.units.filter(
+    (u) => !u.isKO && !u.actedThisTurn && u.actionTokens < 2
+  );
   const actionsRemaining = Math.max(0, actionLimit - actionsUsed);
   const clearingReadyUnits = activePlayer.units.filter(
     (u) => !u.isKO && !u.actedThisTurn && u.actionTokens > 0
   );
+  const isFirstTurnWindow = matchSession.turnNumber <= 2;
 
   const guideMessage = pendingAttack && !pendingAttack.applied
     ? `Resolvé el ataque de ${pendingAttack.attackerName} sobre ${pendingAttack.defenderName} (Super Senses / Impervious / Mastermind / Aplicar Daño).`
     : currentPhase === 'beginning'
     ? pendingBeginningCount > 0
-      ? `Tenés ${pendingBeginningCount} poder(es) de Inicio de Turno (Liderazgo / Willpower). Tiralos ahora o pasá a Fase de Acciones.`
+      ? `Tenés ${pendingBeginningCount} poder(es) de Inicio de Turno (Liderazgo / Willpower / Sideline). Tiralos ahora o pasá a Fase de Acciones.`
       : `Sin poderes de Inicio pendientes. Avanzá a la Fase de Acciones (${actionsRemaining} acciones disponibles).`
     : currentPhase === 'actions'
-    ? actionsRemaining > 0 && readyActiveUnits.length > 0
-      ? `Te quedan ${actionsRemaining} acción(es) y ${readyActiveUnits.length} figura(s) lista(s) para actuar. Tocá una figura de ${activePlayer.name} y elegí una habilidad de su clic actual.`
-      : `Sin acciones o figuras libres restantes. Pasá a Fase 3 (Clearing) para limpiar ${clearingReadyUnits.length} figura(s) y ceder el turno a ${opponentPlayer.name}.`
+    ? matchSession.turnNumber === 1 && actionsRemaining > 0 && readyActiveUnits.length > 0
+      ? `Turno 1 (Regla 14.1 · Posicionamiento): los rivales en zona de inicio son INMUNES a ataques y efectos. Mové o reposicioná hasta ${actionsRemaining} figura(s) y luego pasá a Clearing.`
+      : actionsRemaining > 0 && readyActiveUnits.length > 0
+      ? `Te quedan ${actionsRemaining} acción(es) y ${readyActiveUnits.length} figura(s) que todavía no actuaron este turno. Cada figura puede hacer 1 acción no-FREE + poderes FREE.`
+      : `Sin acciones o figuras pendientes este turno. Pasá a Fase 3 (Clearing) para limpiar ${clearingReadyUnits.length} figura(s) y ceder el turno a ${opponentPlayer.name}.`
     : `Confirmá el Clearing (${clearingReadyUnits.length} figura(s) limpiada(s)) y pasá el turno a ${opponentPlayer.name}.`;
 
   const rosterPlayersToDisplay: MatchPlayerState[] =
@@ -2727,6 +2852,22 @@ export function MatchCompanion({ units }: MatchCompanionProps) {
             </div>
           </div>
 
+          {/* First Turn Immunity (Rule 14.1) Live Status Banner during Turns 1 & 2 */}
+          {isFirstTurnWindow && (
+            <div className="p-2.5 rounded-xl bg-indigo-500/15 border border-indigo-400/50 flex flex-wrap items-center justify-between gap-2 text-xs">
+              <span className="text-indigo-100 leading-snug">
+                <strong className="text-indigo-200">
+                  🛡️ Regla 14.1 · Inmunidad de Primer Turno (Turno {matchSession.turnNumber}/2):
+                </strong>{' '}
+                {matchSession.turnNumber === 1
+                  ? 'En el Turno 1 todas las figuras rivales siguen en su zona de inicio y son INMUNES a ataques y efectos. Mové tus figuras para tomar posición (las que salgan de zona de inicio perderán su inmunidad en Turno 2).'
+                  : targetableEnemies.length > 0
+                  ? `Solo podés atacar a las ${targetableEnemies.length} figura(s) rival(es) que salieron de su zona de inicio; las demás siguen inmunes hasta el Turno 3.`
+                  : 'Todas las figuras rivales siguen en su zona de inicio y son INMUNES este turno. Posicionate; desde el Turno 3 podrán ser atacadas normalmente.'}
+              </span>
+            </div>
+          )}
+
           {/* Phase 1 Interactive Cards with Figure Photos (Leadership, Willpower & Sideline Swap like Return of Bruce Wayne!) */}
           {currentPhase === 'beginning' && (
             <div className="pt-2 border-t border-surface-800/80 space-y-2.5">
@@ -2951,6 +3092,8 @@ export function MatchCompanion({ units }: MatchCompanionProps) {
                   const isSel = validSelectedUnit?.instanceId === mu.instanceId;
                   const statusLabel = mu.isKO
                     ? '💀 KO'
+                    : mu.actedThisTurn
+                    ? '✅ Ya actuó (FREE)'
                     : mu.actionTokens === 0
                     ? '🟢 Lista'
                     : mu.actionTokens === 1
@@ -2958,6 +3101,8 @@ export function MatchCompanion({ units }: MatchCompanionProps) {
                     : '🟠 Solo FREE';
                   const statusColor = mu.isKO
                     ? 'text-rose-400'
+                    : mu.actedThisTurn
+                    ? 'text-indigo-300'
                     : mu.actionTokens === 0
                     ? 'text-emerald-300'
                     : mu.actionTokens === 1
@@ -3389,12 +3534,33 @@ export function MatchCompanion({ units }: MatchCompanionProps) {
                               </div>
                             )}
 
-                          {/* Action Tokens Strip */}
+                          {/* Action Tokens Strip + First Turn Immunity Starting Area Toggle (Turns 1-2) */}
                           <div
-                            className="flex items-center justify-between pt-1.5 border-t border-surface-800"
+                            className="flex flex-wrap items-center justify-between gap-1.5 pt-1.5 border-t border-surface-800"
                             onClick={(e) => e.stopPropagation()}
                           >
-                            <span className="text-[10px] font-semibold text-slate-400">Fichas:</span>
+                            <div className="flex items-center gap-1.5">
+                              <span className="text-[10px] font-semibold text-slate-400">Fichas:</span>
+                              {isFirstTurnWindow && !mu.isKO && !mu.isGenerated && (
+                                <button
+                                  type="button"
+                                  onClick={() =>
+                                    updateUnitInAnyPlayer(mu.instanceId, (u) => ({
+                                      ...u,
+                                      leftStartingArea: !u.leftStartingArea,
+                                    }))
+                                  }
+                                  className={`px-1.5 py-0.5 rounded-md border text-[9px] font-black transition ${
+                                    mu.leftStartingArea
+                                      ? 'bg-rose-500/15 border-rose-400/50 text-rose-200'
+                                      : 'bg-indigo-500/20 border-indigo-400/50 text-indigo-200'
+                                  }`}
+                                  title="Regla 14.1: tocá para indicar si salió o sigue en su zona de inicio"
+                                >
+                                  {mu.leftStartingArea ? '🎯 Fuera Zona' : '🛡️ Inmune T1'}
+                                </button>
+                              )}
+                            </div>
                             <div className="flex items-center gap-1">
                               {([0, 1, 2] as const).map((t) => (
                                 <button
@@ -4029,6 +4195,8 @@ export function MatchCompanion({ units }: MatchCompanionProps) {
                                 ? 'Bloqueado en Clearing'
                                 : gen.actionKind === 'POWER' && currentPhase !== 'actions'
                                 ? 'POWER: solo en Fase 2 (Acciones)'
+                                : gen.actionKind === 'POWER' && validSelectedUnit.actedThisTurn
+                                ? 'Ya realizó su única acción no-FREE este turno'
                                 : gen.actionKind === 'POWER' && validSelectedUnit.actionTokens >= 2
                                 ? 'Agotada (2 fichas)'
                                 : gen.actionKind === 'POWER' && actionsUsed >= actionLimit
@@ -4483,10 +4651,17 @@ export function MatchCompanion({ units }: MatchCompanionProps) {
                           className="w-full bg-surface-900 border border-surface-700 rounded-xl px-3 py-2 text-xs text-white"
                         >
                           {(activeAction.requiresTarget === 'enemy'
-                            ? opponentPlayer.units.filter((u) => !u.isKO)
+                            ? opponentPlayer.units.filter(
+                                (u) => !u.isKO && !isUnitFirstTurnImmune(u, matchSession.turnNumber)
+                              )
                             : activeAction.requiresTarget === 'ally'
                             ? activePlayer.units.filter((u) => !u.isKO)
-                            : allUnitsFlat.filter((u) => !u.isKO)
+                            : allUnitsFlat.filter(
+                                (u) =>
+                                  !u.isKO &&
+                                  (!opponentPlayer.units.some((o) => o.instanceId === u.instanceId) ||
+                                    !isUnitFirstTurnImmune(u, matchSession.turnNumber))
+                              )
                           ).map((cand) => {
                             const candCat = unitMap.get(cand.unitId);
                             const defInfo =
