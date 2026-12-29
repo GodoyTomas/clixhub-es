@@ -39,13 +39,19 @@ import {
   X,
   Zap,
 } from 'lucide-react';
-import { PAC_POWERS, POWER_COLOR_STYLES, SLOT_LABELS_ES } from '@/data/pac-powers';
+import { PAC_BY_ID, PAC_POWERS, POWER_COLOR_STYLES, SLOT_LABELS_ES } from '@/data/pac-powers';
 import { useApp } from '@/context/AppContext';
 import {
   clientFetchUnitDetail,
   clientFetchUnitsByExpansion,
+  clientSearchEquipment,
   clientSearchGlobalUnits,
 } from '@/lib/catalog-client';
+import {
+  getActiveEquipmentBonuses,
+  parseEquipmentFromCustomText,
+  parseEquipmentFromUnit,
+} from '@/lib/equipment-effects';
 import {
   detectSpecialMechanics,
   GeneratorMechanic,
@@ -113,16 +119,11 @@ const EQUIPMENT_PRESETS: Array<{
 
 function combineUnitModifiers(mu: MatchUnitState): MatchStatModifiers {
   const base = mu.modifiers ?? EMPTY_MODIFIERS;
-  let speed = base.speed ?? 0;
-  let attack = base.attack ?? 0;
-  let defense = base.defense ?? 0;
-  let damage = base.damage ?? 0;
-  for (const item of mu.equippedItems ?? []) {
-    speed += item.modifiers?.speed ?? 0;
-    attack += item.modifiers?.attack ?? 0;
-    defense += item.modifiers?.defense ?? 0;
-    damage += item.modifiers?.damage ?? 0;
-  }
+  const eqMods = getActiveEquipmentBonuses(mu.equippedItems).modifiers;
+  let speed = (base.speed ?? 0) + eqMods.speed;
+  let attack = (base.attack ?? 0) + eqMods.attack;
+  let defense = (base.defense ?? 0) + eqMods.defense;
+  let damage = (base.damage ?? 0) + eqMods.damage;
   for (const inh of mu.inheritedAbilities ?? []) {
     speed += inh.statBonus?.speed ?? 0;
     attack += inh.statBonus?.attack ?? 0;
@@ -130,6 +131,50 @@ function combineUnitModifiers(mu: MatchUnitState): MatchStatModifiers {
     damage += inh.statBonus?.damage ?? 0;
   }
   return { speed, attack, defense, damage };
+}
+
+function equippedToReserve(item: EquippedItem, prefix: string): TeamEquipment {
+  return {
+    id: `${prefix}-${Date.now()}-${item.id}`,
+    unitId: item.unitId,
+    unitCode: item.unitCode,
+    name: item.name,
+    points: item.points ?? 0,
+    freeCost: true,
+    effect: item.effect,
+    imageUrl: item.imageUrl,
+    modifiers: item.modifiers,
+    grantedPowers: item.grantedPowers,
+    minRange: item.minRange,
+    modes: item.modes,
+    activeModeId: item.activeModeId,
+    hasWheelRoll: item.hasWheelRoll,
+    beginningTrigger: item.beginningTrigger,
+    actionEffect: item.actionEffect,
+    onHitEffect: item.onHitEffect,
+  };
+}
+
+function reserveToEquipped(eq: TeamEquipment): EquippedItem {
+  return {
+    id: `eq-res-${eq.id}-${Date.now()}`,
+    unitId: eq.unitId,
+    unitCode: eq.unitCode,
+    name: eq.name,
+    effect: eq.effect,
+    points: eq.freeCost ? 0 : eq.points,
+    freeCost: eq.freeCost,
+    imageUrl: eq.imageUrl,
+    modifiers: eq.modifiers,
+    grantedPowers: eq.grantedPowers,
+    minRange: eq.minRange,
+    modes: eq.modes,
+    activeModeId: eq.activeModeId ?? eq.modes?.[0]?.id,
+    hasWheelRoll: eq.hasWheelRoll,
+    beginningTrigger: eq.beginningTrigger,
+    actionEffect: eq.actionEffect,
+    onHitEffect: eq.onHitEffect,
+  };
 }
 
 function formatItemModifiers(mods?: Partial<MatchStatModifiers>): string {
@@ -250,6 +295,10 @@ export function MatchCompanion({ units }: MatchCompanionProps) {
   const [customEquipEffect, setCustomEquipEffect] = useState<string>('');
   const [customEquipSlot, setCustomEquipSlot] = useState<PowerSlot | 'none'>('damage');
   const [customEquipDelta, setCustomEquipDelta] = useState<number>(1);
+  const [inMatchEqQuery, setInMatchEqQuery] = useState<string>('');
+  const [inMatchEqResults, setInMatchEqResults] = useState<Unit[]>([]);
+  const [inMatchEqLoading, setInMatchEqLoading] = useState<boolean>(false);
+  const [equippingOfficialId, setEquippingOfficialId] = useState<string | null>(null);
 
   // Special Mechanics UI states (Sideline Swap / Generators / KO Inheritance / Counters)
   const [swapModalState, setSwapModalState] = useState<{
@@ -328,6 +377,35 @@ export function MatchCompanion({ units }: MatchCompanionProps) {
       autoEndedRef.current = false;
     }
   }, [anySideEliminated, soundEnabled]);
+
+  // Official HCUnits equipment search inside in-match Equipment tab
+  useEffect(() => {
+    if (mapPanelTab !== 'equip') return;
+    const trimmed = inMatchEqQuery.trim();
+    if (trimmed.length < 2) {
+      setInMatchEqResults([]);
+      setInMatchEqLoading(false);
+      return;
+    }
+    let cancelled = false;
+    const controller = new AbortController();
+    const timer = setTimeout(() => {
+      setInMatchEqLoading(true);
+      clientSearchEquipment(trimmed, undefined, controller.signal)
+        .then((list) => {
+          if (!cancelled) setInMatchEqResults(list.slice(0, 12));
+        })
+        .catch(() => {})
+        .finally(() => {
+          if (!cancelled) setInMatchEqLoading(false);
+        });
+    }, 260);
+    return () => {
+      cancelled = true;
+      clearTimeout(timer);
+      controller.abort();
+    };
+  }, [mapPanelTab, inMatchEqQuery]);
 
   // Unified unit catalog map (seed + offline cache + fetched details + emulated custom units)
   const unitMap = useMemo(() => {
@@ -574,13 +652,14 @@ export function MatchCompanion({ units }: MatchCompanionProps) {
     );
   };
 
-  // Detect Leadership & Willpower units for active player (Beginning of Turn)
+  // Detect Leadership, Willpower & Equipment Beginning Triggers for active player (Beginning of Turn)
   const leadershipUnits = activePlayer.units.filter((mu) => {
     if (mu.isKO) return false;
     const cat = unitMap.get(mu.unitId);
     const click = cat?.dial.find((d) => d.click === mu.currentClick) ?? null;
     const activeP = getActivePowerIds(click, mu.outwittedSlots);
-    return activeP.damage === 'leadership';
+    const eqPowers = getActiveEquipmentBonuses(mu.equippedItems).grantedPowerIds;
+    return activeP.damage === 'leadership' || eqPowers.includes('leadership');
   });
 
   const willpowerUnits = activePlayer.units.filter((mu) => {
@@ -589,9 +668,18 @@ export function MatchCompanion({ units }: MatchCompanionProps) {
     if (!cat) return false;
     const click = cat.dial.find((d) => d.click === mu.currentClick) ?? null;
     const activeP = getActivePowerIds(click, mu.outwittedSlots);
+    const eqPowers = getActiveEquipmentBonuses(mu.equippedItems).grantedPowerIds;
     const sizeProf = getUnitSizeProfile(cat);
-    return activeP.defense === 'willpower' || sizeProf.hasGreatSize;
+    return activeP.defense === 'willpower' || eqPowers.includes('willpower') || sizeProf.hasGreatSize;
   });
+
+  const beginningEquipmentTriggers = activePlayer.units.flatMap((mu) =>
+    mu.isKO
+      ? []
+      : (mu.equippedItems ?? [])
+          .filter((item) => Boolean(item.beginningTrigger))
+          .map((item) => ({ mu, item }))
+  );
 
   const hasLeadershipActive = leadershipUnits.length > 0;
   const baseActions = Math.max(1, Math.floor((activePlayer.pointLimit ?? 300) / 100));
@@ -1208,16 +1296,7 @@ export function MatchCompanion({ units }: MatchCompanionProps) {
   // Equip an unassigned Team Builder equipment item onto a figure in-match
   const handleEquipFromTeamReserve = (mu: MatchUnitState, eq: TeamEquipment) => {
     const ownerId: 'p1' | 'p2' = p1.units.some((u) => u.instanceId === mu.instanceId) ? 'p1' : 'p2';
-    const newItem: EquippedItem = {
-      id: `eq-res-${eq.id}-${Date.now()}`,
-      unitId: eq.unitId,
-      name: eq.name,
-      effect: eq.effect,
-      points: eq.freeCost ? 0 : eq.points,
-      freeCost: eq.freeCost,
-      imageUrl: eq.imageUrl,
-      modifiers: eq.modifiers,
-    };
+    const newItem = reserveToEquipped(eq);
     mutateMatch(
       (c1, c2) => {
         const apply = (pl: MatchPlayerState): MatchPlayerState => {
@@ -1240,6 +1319,94 @@ export function MatchCompanion({ units }: MatchCompanionProps) {
       }
     );
     showToast(`🎒 ${mu.name} equipó ${eq.name}`);
+  };
+
+  // Equip an official HCUnits equipment card directly mid-match (parses modes, PAC powers & triggers!)
+  const handleEquipOfficialUnit = async (mu: MatchUnitState, eqUnit: Unit) => {
+    if (mu.isKO) return;
+    setEquippingOfficialId(eqUnit.id);
+    try {
+      const detail = await clientFetchUnitDetail(eqUnit.id).catch(() => null);
+      const parsed = detail ? parseEquipmentFromUnit(detail) : null;
+      handleEquipItem(mu, {
+        unitId: eqUnit.id,
+        unitCode: eqUnit.unit_code,
+        name: `${eqUnit.name} [${eqUnit.expansion_code.toUpperCase()}]`,
+        points: eqUnit.point_values[0] ?? 0,
+        freeCost: true,
+        imageUrl: eqUnit.image_url,
+        effect: parsed?.effect ?? `Equipamiento oficial (${eqUnit.expansion_name})`,
+        modifiers: parsed?.modifiers,
+        grantedPowers: parsed?.grantedPowers,
+        minRange: parsed?.minRange,
+        modes: parsed?.modes,
+        activeModeId: parsed?.activeModeId,
+        hasWheelRoll: parsed?.hasWheelRoll,
+        beginningTrigger: parsed?.beginningTrigger,
+        actionEffect: parsed?.actionEffect,
+        onHitEffect: parsed?.onHitEffect,
+      });
+      setInMatchEqQuery('');
+      setInMatchEqResults([]);
+    } finally {
+      setEquippingOfficialId(null);
+    }
+  };
+
+  // Switch active mode on multi-mode equipment (e.g., Utility Belt BTU 6-mode wheel!)
+  const handleSetEquipmentMode = (
+    mu: MatchUnitState,
+    itemId: string,
+    modeId: string,
+    rolledD6?: number
+  ) => {
+    const item = (mu.equippedItems ?? []).find((i) => i.id === itemId);
+    const mode = item?.modes?.find((m) => m.id === modeId);
+    if (!item || !mode) return;
+    const powersText = mode.grantedPowers
+      .map((pid) => PAC_BY_ID[pid]?.name_es.split(' (')[0] ?? pid)
+      .join(', ');
+    updateUnitInAnyPlayer(
+      mu.instanceId,
+      (u) => ({
+        ...u,
+        equippedItems: (u.equippedItems ?? []).map((eq) =>
+          eq.id === itemId ? { ...eq, activeModeId: modeId } : eq
+        ),
+        usedFreePowersThisTurn:
+          rolledD6 !== undefined
+            ? Array.from(new Set([...(u.usedFreePowersThisTurn ?? []), `eq-wheel:${itemId}`]))
+            : u.usedFreePowersThisTurn,
+      }),
+      {
+        log: {
+          category: rolledD6 !== undefined ? 'dice' : 'power',
+          message: `🎡 ${mu.name} (${item.name}): ${
+            rolledD6 !== undefined ? `tiró 1d6 → [${rolledD6}] · ` : ''
+          }modo activo → "${mode.name}"${powersText ? ` (Otorga: ${powersText})` : ''}${
+            mode.minRange ? ` · Rango mín. ${mode.minRange}` : ''
+          }.`,
+        },
+      }
+    );
+    showToast(
+      rolledD6 !== undefined
+        ? `🎡 [${rolledD6}] ${item.name} → ${mode.name}${powersText ? ` (${powersText})` : ''} · Con keyword podés elegir cualquier modo ≤ ${rolledD6}`
+        : `🎡 ${item.name} → ${mode.name}${powersText ? ` (${powersText})` : ''}`
+    );
+  };
+
+  // Roll 1d6 to spin a multi-mode wheel equipment (FREE action once per turn)
+  const handleRollEquipmentWheel = (mu: MatchUnitState, itemId: string) => {
+    const item = (mu.equippedItems ?? []).find((i) => i.id === itemId);
+    if (!item?.modes || item.modes.length < 2) return;
+    const d6 = rollDie(6);
+    const curIdx = Math.max(
+      0,
+      item.modes.findIndex((m) => m.id === item.activeModeId)
+    );
+    const nextIdx = (curIdx + d6) % item.modes.length;
+    handleSetEquipmentMode(mu, itemId, item.modes[nextIdx].id, d6);
   };
 
   // Determine match winner & summary for End-of-Match modal
@@ -1359,12 +1526,17 @@ export function MatchCompanion({ units }: MatchCompanionProps) {
     showToast(`Ficha retirada de ${ally.name}`);
   };
 
-  // Phase 1: Execute Willpower (rolls 1d6; 3-6 for Great Size Giant/Colossal, 5-6 for standard!)
+  // Phase 1: Execute Willpower (rolls 1d6; 3-6 for Great Size, 4-6 with Lantern Ring +1 boost, 5-6 standard!)
   const handleRunWillpower = (unitState: MatchUnitState) => {
     const cat = unitMap.get(unitState.unitId);
     const sizeProf = cat ? getUnitSizeProfile(cat) : null;
-    const threshold = sizeProf?.hasGreatSize ? 3 : 5;
-    const rangeLabel = threshold === 3 ? '3-6 · Great Size' : '5-6';
+    const click = cat?.dial.find((d) => d.click === unitState.currentClick) ?? null;
+    const activeP = getActivePowerIds(click, unitState.outwittedSlots);
+    const eqBonuses = getActiveEquipmentBonuses(unitState.equippedItems);
+    const hasRingBoost = eqBonuses.hasWillpowerBoost && activeP.defense === 'willpower';
+    const threshold = sizeProf?.hasGreatSize ? 3 : hasRingBoost ? 4 : 5;
+    const rangeLabel =
+      threshold === 3 ? '3-6 · Great Size' : threshold === 4 ? '4-6 · Anillo +1' : '5-6';
     const roll = rollDie(6);
     const success = roll >= threshold;
     updateUnitInAnyPlayer(
@@ -1378,7 +1550,7 @@ export function MatchCompanion({ units }: MatchCompanionProps) {
         log: {
           category: 'power',
           message: `Fuerza de Voluntad (${unitState.name}${
-            threshold === 3 ? ' · Great Size' : ''
+            threshold === 3 ? ' · Great Size' : threshold === 4 ? ' · Anillo +1' : ''
           }): lanzó 1d6 → [${roll}]. ${
             success
               ? `¡ÉXITO (${rangeLabel})! Retiró 1 ficha de acción.`
@@ -1470,16 +1642,9 @@ export function MatchCompanion({ units }: MatchCompanionProps) {
         ? ` 🎒 Soltó en el mapa: ${droppedItems.map((i) => i.name).join(', ')} (Regla 2026 · disponible para equipar).`
         : '';
     const vpLabel = mu.isGenerated || mu.points === 0 ? '0 PV · generado' : `${mu.points} PV para el rival`;
-    const returnedReserve: TeamEquipment[] = droppedItems.map((i) => ({
-      id: `ko-drop-${Date.now()}-${i.id}`,
-      unitId: i.unitId,
-      name: i.name,
-      points: i.points ?? 0,
-      freeCost: true,
-      effect: i.effect,
-      imageUrl: i.imageUrl,
-      modifiers: i.modifiers,
-    }));
+    const returnedReserve: TeamEquipment[] = droppedItems.map((i) =>
+      equippedToReserve(i, 'ko-drop')
+    );
 
     mutateMatch(
       (c1, c2) => {
@@ -1547,16 +1712,9 @@ export function MatchCompanion({ units }: MatchCompanionProps) {
         ? ` 🎒 Soltó en el mapa: ${droppedItems.map((i) => i.name).join(', ')} (Regla 2026 · disponible para equipar).`
         : '';
     const vpText = mu.isGenerated || mu.points === 0 ? '0 PV' : `+${mu.points} PV`;
-    const returnedReserve: TeamEquipment[] = droppedItems.map((i) => ({
-      id: `ko-drop-${Date.now()}-${i.id}`,
-      unitId: i.unitId,
-      name: i.name,
-      points: i.points ?? 0,
-      freeCost: true,
-      effect: i.effect,
-      imageUrl: i.imageUrl,
-      modifiers: i.modifiers,
-    }));
+    const returnedReserve: TeamEquipment[] = droppedItems.map((i) =>
+      equippedToReserve(i, 'ko-drop')
+    );
 
     mutateMatch(
       (c1, c2) => {
@@ -1631,7 +1789,8 @@ export function MatchCompanion({ units }: MatchCompanionProps) {
       damageType === 'penetrating',
       clickObj,
       mu.outwittedSlots,
-      false
+      false,
+      getActiveEquipmentBonuses(mu.equippedItems).grantedPowerIds
     );
     if (finalDamage <= 0) {
       mutateMatch(
@@ -1713,16 +1872,7 @@ export function MatchCompanion({ units }: MatchCompanionProps) {
     const target = (mu.equippedItems ?? []).find((i) => i.id === itemId);
     if (!target) return;
     const ownerId: 'p1' | 'p2' = p1.units.some((u) => u.instanceId === mu.instanceId) ? 'p1' : 'p2';
-    const returnedToMap: TeamEquipment = {
-      id: `drop-${Date.now()}-${target.id}`,
-      unitId: target.unitId,
-      name: target.name,
-      points: target.points ?? 0,
-      freeCost: true,
-      effect: target.effect,
-      imageUrl: target.imageUrl,
-      modifiers: target.modifiers,
-    };
+    const returnedToMap: TeamEquipment = equippedToReserve(target, 'drop');
     mutateMatch(
       (c1, c2) => {
         const drop = (pl: MatchPlayerState): MatchPlayerState => {
@@ -1762,6 +1912,68 @@ export function MatchCompanion({ units }: MatchCompanionProps) {
     }
     if (action.id === 'willpower') {
       handleRunWillpower(validSelectedUnit);
+      return;
+    }
+    if (action.id.startsWith('eq-wheel:')) {
+      handleRollEquipmentWheel(validSelectedUnit, action.id.slice('eq-wheel:'.length));
+      return;
+    }
+    if (action.id.startsWith('eq-beg:')) {
+      updateUnitInAnyPlayer(
+        validSelectedUnit.instanceId,
+        (u) => ({
+          ...u,
+          usedFreePowersThisTurn: Array.from(
+            new Set([...(u.usedFreePowersThisTurn ?? []), action.id])
+          ),
+        }),
+        {
+          log: {
+            category: 'power',
+            message: `🌅 ${validSelectedUnit.name} activó ${action.label}: ${action.description}`,
+          },
+        }
+      );
+      showToast(`🌅 ${action.label} activado`);
+      return;
+    }
+    if (action.id.startsWith('eq-action:')) {
+      let rollSummary = '';
+      if (action.rollHint === 'coin') {
+        const c = flipCoin();
+        rollSummary = ` → 🪙 Moneda: ${c.side.toUpperCase()}`;
+      } else if (action.rollHint === 'd6') {
+        rollSummary = ` → 🎲 1d6: [${rollDie(6)}]`;
+      } else if (action.rollHint === '2d6') {
+        const d1 = rollDie(6);
+        const d2 = rollDie(6);
+        rollSummary = ` → 🎲 2d6: [${d1}, ${d2}] = ${d1 + d2}`;
+      }
+      const nextTokens = action.costsActionToken
+        ? (Math.min(2, validSelectedUnit.actionTokens + 1) as 0 | 1 | 2)
+        : validSelectedUnit.actionTokens;
+      updateUnitInAnyPlayer(
+        validSelectedUnit.instanceId,
+        (u) => ({
+          ...u,
+          actionTokens: nextTokens,
+          actedThisTurn: action.costsActionToken ? true : u.actedThisTurn,
+          colossalStaminaActive: action.costsActionToken ? false : u.colossalStaminaActive,
+          usedFreePowersThisTurn: !action.costsActionToken
+            ? Array.from(new Set([...(u.usedFreePowersThisTurn ?? []), action.id]))
+            : u.usedFreePowersThisTurn,
+        }),
+        {
+          actionsUsedDelta: action.costsActionToken ? 1 : 0,
+          log: {
+            category: rollSummary ? 'dice' : 'power',
+            message: `${validSelectedUnit.name} activó ${action.label}${rollSummary}.${
+              action.costsActionToken ? ` (+1 ficha → ${nextTokens})` : ' (Acción FREE)'
+            }`,
+          },
+        }
+      );
+      showToast(`${validSelectedUnit.name}: ${action.label}${rollSummary}`);
       return;
     }
 
@@ -2167,6 +2379,8 @@ export function MatchCompanion({ units }: MatchCompanionProps) {
       ? defenderCatalog.dial.find((d) => d.click === targetUnitState.currentClick) ?? null
       : null;
     const defenderActivePowers = getActivePowerIds(defenderClick, targetUnitState.outwittedSlots);
+    const attackerEqSet = new Set(getActiveEquipmentBonuses(validSelectedUnit.equippedItems).grantedPowerIds);
+    const defenderEqSet = new Set(getActiveEquipmentBonuses(targetUnitState.equippedItems).grantedPowerIds);
 
     const defCalc = defenderCatalog
       ? calculateDefenderEffectiveDefense(defenderCatalog, targetUnitState, attackKind)
@@ -2179,9 +2393,15 @@ export function MatchCompanion({ units }: MatchCompanionProps) {
     const isCritMiss = d1 === 1 && d2 === 1;
 
     const cceBonus =
-      attackKind === 'close' && activePowers.damage === 'close_combat_expert' ? 1 : 0;
+      attackKind === 'close' &&
+      (activePowers.damage === 'close_combat_expert' || attackerEqSet.has('close_combat_expert'))
+        ? 1
+        : 0;
     const rceBonus =
-      attackKind === 'range' && activePowers.damage === 'ranged_combat_expert' ? 1 : 0;
+      attackKind === 'range' &&
+      (activePowers.damage === 'ranged_combat_expert' || attackerEqSet.has('ranged_combat_expert'))
+        ? 1
+        : 0;
     const effectiveAtk = activeStats.attack + cceBonus + rceBonus;
     const totalAttack = effectiveAtk + sum;
     const hit = !isCritMiss && (isCrit || totalAttack >= defCalc.defense);
@@ -2198,7 +2418,7 @@ export function MatchCompanion({ units }: MatchCompanionProps) {
       hit &&
       attackKind === 'close' &&
       useBladesOpt &&
-      activePowers.attack === 'blades_claws_fangs'
+      (activePowers.attack === 'blades_claws_fangs' || attackerEqSet.has('blades_claws_fangs'))
     ) {
       baseRawDamage = rollDie(6);
       usedBlades = true;
@@ -2255,14 +2475,17 @@ export function MatchCompanion({ units }: MatchCompanionProps) {
     }
 
     const hasMastermind =
-      activeAction.id !== 'pulse_wave' && defenderActivePowers.defense === 'mastermind';
+      activeAction.id !== 'pulse_wave' &&
+      (defenderActivePowers.defense === 'mastermind' || defenderEqSet.has('mastermind'));
     const hasMystics =
       activeAction.id !== 'pulse_wave' &&
       Boolean(defenderCatalog?.team_abilities?.includes('mystics'));
     const hasKnockback =
       activeAction.id === 'quake' ||
       activePowers.speed === 'force_blast' ||
-      (attackKind === 'close' && activePowers.attack === 'super_strength');
+      attackerEqSet.has('force_blast') ||
+      (attackKind === 'close' &&
+        (activePowers.attack === 'super_strength' || attackerEqSet.has('super_strength')));
 
     setPendingAttack({
       actionId: activeAction.id,
@@ -2288,11 +2511,14 @@ export function MatchCompanion({ units }: MatchCompanionProps) {
       rawDamage,
       usedBlades,
       hasSuperSenses:
-        activeAction.id !== 'pulse_wave' && defenderActivePowers.defense === 'super_senses',
+        activeAction.id !== 'pulse_wave' &&
+        (defenderActivePowers.defense === 'super_senses' || defenderEqSet.has('super_senses')),
       hasShapeChange:
-        activeAction.id !== 'pulse_wave' && defenderActivePowers.damage === 'shape_change',
+        activeAction.id !== 'pulse_wave' &&
+        (defenderActivePowers.damage === 'shape_change' || defenderEqSet.has('shape_change')),
       hasImpervious:
-        activeAction.id !== 'pulse_wave' && defenderActivePowers.defense === 'impervious',
+        activeAction.id !== 'pulse_wave' &&
+        (defenderActivePowers.defense === 'impervious' || defenderEqSet.has('impervious')),
       hasMastermind,
       mastermindTargetId: null,
       hasMystics,
@@ -2301,7 +2527,9 @@ export function MatchCompanion({ units }: MatchCompanionProps) {
       knockbackCrashApplied: false,
       evaded: null,
       imperviousSaved: null,
-      hasStealEnergy: attackKind === 'close' && activePowers.attack === 'steal_energy',
+      hasStealEnergy:
+        attackKind === 'close' &&
+        (activePowers.attack === 'steal_energy' || attackerEqSet.has('steal_energy')),
       applied: !hit,
     });
     setActiveAction(null);
@@ -2372,7 +2600,8 @@ export function MatchCompanion({ units }: MatchCompanionProps) {
             pendingAttack.damageType === 'penetrating',
             defenderClick,
             defenderState.outwittedSlots,
-            Boolean(pendingAttack.imperviousSaved)
+            Boolean(pendingAttack.imperviousSaved),
+            getActiveEquipmentBonuses(defenderState.equippedItems).grantedPowerIds
           );
 
     const redirectPrefix = pendingAttack.mastermindTargetId ? 'vía Mastermind · ' : '';
@@ -2489,17 +2718,24 @@ export function MatchCompanion({ units }: MatchCompanionProps) {
     const nextPlayerName = nextPlayerId === 'p1' ? p1.name : p2.name;
     const nextTurnNum = matchSession.turnNumber + 1;
 
-    // Check whether the incoming player has ANY Beginning-of-Turn triggers (Leadership, Willpower with tokens, or Return of Bruce Wayne!)
+    // Check whether the incoming player has ANY Beginning-of-Turn triggers (Leadership, Willpower with tokens, Sideline Swap, or Equipment beginning triggers!)
     const nextHasBeginningTriggers = opponentPlayer.units.some((mu) => {
       if (mu.isKO) return false;
       const cat = unitMap.get(mu.unitId);
       if (!cat) return false;
       const click = cat.dial.find((d) => d.click === mu.currentClick) ?? null;
       const activeP = getActivePowerIds(click, mu.outwittedSlots);
-      if (activeP.damage === 'leadership') return true;
-      if ((activeP.defense === 'willpower' || getUnitSizeProfile(cat).hasGreatSize) && mu.actionTokens > 0) {
+      const eqPowers = getActiveEquipmentBonuses(mu.equippedItems).grantedPowerIds;
+      if (activeP.damage === 'leadership' || eqPowers.includes('leadership')) return true;
+      if (
+        (activeP.defense === 'willpower' ||
+          eqPowers.includes('willpower') ||
+          getUnitSizeProfile(cat).hasGreatSize) &&
+        mu.actionTokens > 0
+      ) {
         return true;
       }
+      if ((mu.equippedItems ?? []).some((item) => Boolean(item.beginningTrigger))) return true;
       const swap = detectSpecialMechanics(cat).sidelineSwap;
       if (swap && swap.timing === 'beginning') return true;
       return false;
@@ -2648,7 +2884,10 @@ export function MatchCompanion({ units }: MatchCompanionProps) {
     leadershipUnits.filter((u) => !u.usedFreePowersThisTurn?.includes('leadership')).length +
     willpowerUnits.filter((u) => !u.usedFreePowersThisTurn?.includes('willpower')).length +
     beginningSwapUnits.filter(({ mu }) => !mu.usedFreePowersThisTurn?.includes('sideline_swap'))
-      .length;
+      .length +
+    beginningEquipmentTriggers.filter(
+      ({ mu, item }) => !mu.usedFreePowersThisTurn?.includes(`eq-beg:${item.id}`)
+    ).length;
   const readyActiveUnits = activePlayer.units.filter(
     (u) => !u.isKO && !u.actedThisTurn && u.actionTokens < 2
   );
@@ -2923,15 +3162,16 @@ export function MatchCompanion({ units }: MatchCompanionProps) {
             </div>
           )}
 
-          {/* Phase 1 Interactive Cards with Figure Photos (Leadership, Willpower & Sideline Swap like Return of Bruce Wayne!) */}
+          {/* Phase 1 Interactive Cards with Figure Photos (Leadership, Willpower, Sideline Swap & Equipment Beginning Triggers!) */}
           {currentPhase === 'beginning' && (
             <div className="pt-2 border-t border-surface-800/80 space-y-2.5">
               {leadershipUnits.length === 0 &&
               willpowerUnits.length === 0 &&
-              beginningSwapUnits.length === 0 ? (
+              beginningSwapUnits.length === 0 &&
+              beginningEquipmentTriggers.length === 0 ? (
                 <div className="flex flex-wrap items-center justify-between gap-2 p-2.5 rounded-xl bg-emerald-500/10 border border-emerald-500/30 text-xs text-emerald-200">
                   <span>
-                    ✅ Ninguna figura de <strong>{activePlayer.name}</strong> tiene Liderazgo, Willpower ni cambio de Sideline pendientes en su clic actual. ¡Ya podés jugar tus acciones!
+                    ✅ Ninguna figura de <strong>{activePlayer.name}</strong> tiene Liderazgo, Willpower, equipo ni cambio de Sideline pendientes en su clic actual. ¡Ya podés jugar tus acciones!
                   </span>
                   <button
                     type="button"
@@ -2943,6 +3183,58 @@ export function MatchCompanion({ units }: MatchCompanionProps) {
                 </div>
               ) : (
                 <div className="grid grid-cols-1 sm:grid-cols-2 gap-2">
+                  {beginningEquipmentTriggers.map(({ mu, item }) => {
+                    const key = `eq-beg:${item.id}`;
+                    const used = mu.usedFreePowersThisTurn?.includes(key);
+                    return (
+                      <div
+                        key={`eqbeg-${mu.instanceId}-${item.id}`}
+                        className="p-2.5 rounded-xl bg-surface-900/90 border border-amber-400/50 flex items-center justify-between gap-2.5"
+                      >
+                        <div className="flex items-center gap-2 min-w-0">
+                          <FigureThumbnail
+                            src={item.imageUrl || getMatchUnitPhoto(mu)}
+                            name={item.name}
+                            code={item.unitCode || getMatchUnitCode(mu)}
+                            size="sm"
+                          />
+                          <div className="min-w-0">
+                            <p className="font-black text-xs text-amber-200 truncate">
+                              🎒 {item.name} ({mu.name})
+                            </p>
+                            <p className="text-[11px] text-slate-300 line-clamp-2 leading-snug">
+                              {item.beginningTrigger}
+                            </p>
+                          </div>
+                        </div>
+                        <button
+                          type="button"
+                          disabled={used}
+                          onClick={() => {
+                            updateUnitInAnyPlayer(
+                              mu.instanceId,
+                              (u) => ({
+                                ...u,
+                                usedFreePowersThisTurn: Array.from(
+                                  new Set([...(u.usedFreePowersThisTurn ?? []), key])
+                                ),
+                              }),
+                              {
+                                log: {
+                                  category: 'power',
+                                  message: `🌅 Inicio de turno · ${mu.name} (${item.name}): ${item.beginningTrigger}`,
+                                },
+                              }
+                            );
+                            showToast(`🌅 ${item.name} activado en Inicio de Turno`);
+                          }}
+                          className="px-3 py-1.5 rounded-xl bg-amber-500 hover:bg-amber-400 disabled:opacity-45 text-slate-950 text-xs font-black shrink-0"
+                        >
+                          {used ? 'Listo ✓' : 'Activar'}
+                        </button>
+                      </div>
+                    );
+                  })}
                   {beginningSwapUnits.map(({ mu, mechanic }) => {
                     const used = mu.usedFreePowersThisTurn?.includes('sideline_swap');
                     return (
@@ -3030,7 +3322,11 @@ export function MatchCompanion({ units }: MatchCompanionProps) {
                   {willpowerUnits.map((wu) => {
                     const used = wu.usedFreePowersThisTurn?.includes('willpower');
                     const wuCat = unitMap.get(wu.unitId);
+                    const wuClick = wuCat?.dial.find((d) => d.click === wu.currentClick) ?? null;
+                    const wuActiveP = getActivePowerIds(wuClick, wu.outwittedSlots);
+                    const wuEq = getActiveEquipmentBonuses(wu.equippedItems);
                     const isGreatSizeWp = wuCat ? getUnitSizeProfile(wuCat).hasGreatSize : false;
+                    const isRingBoost = !isGreatSizeWp && wuEq.hasWillpowerBoost && wuActiveP.defense === 'willpower';
                     return (
                       <div
                         key={`wp-${wu.instanceId}`}
@@ -3046,8 +3342,10 @@ export function MatchCompanion({ units }: MatchCompanionProps) {
                           <div className="min-w-0">
                             <p className="font-black text-xs text-white truncate">{wu.name}</p>
                             <p className="text-[11px] text-amber-300">
-                              ✨ Willpower{isGreatSizeWp ? ' · Great Size' : ''} ({wu.actionTokens} ficha/s ·{' '}
-                              {isGreatSizeWp ? '3-6' : '5-6'} limpia 1)
+                              ✨ Willpower
+                              {isGreatSizeWp ? ' · Great Size' : isRingBoost ? ' · Anillo +1' : ''} (
+                              {wu.actionTokens} ficha/s ·{' '}
+                              {isGreatSizeWp ? '3-6' : isRingBoost ? '4-6' : '5-6'} limpia 1)
                             </p>
                           </div>
                         </div>
@@ -4142,6 +4440,59 @@ export function MatchCompanion({ units }: MatchCompanionProps) {
                         </button>
                       )}
 
+                    {pendingAttack.hit && !pendingAttack.evaded && (() => {
+                      const atkUnit = allUnitsFlat.find((u) => u.instanceId === pendingAttack.attackerId);
+                      const defUnit = allUnitsFlat.find((u) => u.instanceId === pendingAttack.defenderId);
+                      const onHitItems = (atkUnit?.equippedItems ?? []).filter((eq) =>
+                        Boolean(eq.onHitEffect)
+                      );
+                      if (onHitItems.length === 0) return null;
+                      return (
+                        <div className="w-full p-2.5 rounded-xl bg-amber-950/35 border border-amber-400/50 space-y-1.5 text-xs">
+                          <p className="font-black text-amber-200 text-[11px] uppercase">
+                            🎒 Efecto al Impactar de Equipamiento ({pendingAttack.attackerName}):
+                          </p>
+                          {onHitItems.map((eq) => {
+                            const givesToken = /action token|ficha de acci[oó]n/i.test(
+                              eq.onHitEffect ?? ''
+                            );
+                            return (
+                              <div
+                                key={`onhit-${eq.id}`}
+                                className="flex flex-wrap items-center justify-between gap-2"
+                              >
+                                <span className="text-[11px] text-amber-100 leading-snug flex-1">
+                                  <strong>{eq.name}:</strong> {eq.onHitEffect}
+                                </span>
+                                {givesToken && defUnit && !defUnit.isKO && defUnit.actionTokens < 2 && (
+                                  <button
+                                    type="button"
+                                    onClick={() => {
+                                      const nextT = Math.min(2, defUnit.actionTokens + 1) as 0 | 1 | 2;
+                                      updateUnitInAnyPlayer(
+                                        defUnit.instanceId,
+                                        (u) => ({ ...u, actionTokens: nextT }),
+                                        {
+                                          log: {
+                                            category: 'token',
+                                            message: `🎒 ${eq.name} (${pendingAttack.attackerName} → ${defUnit.name}): colocó +1 ficha de acción al impactar (ahora ${nextT}).`,
+                                          },
+                                        }
+                                      );
+                                      showToast(`🎒 ${eq.name}: +1 ficha a ${defUnit.name}`);
+                                    }}
+                                    className="px-2.5 py-1 rounded-lg bg-amber-500 hover:bg-amber-400 text-slate-950 font-black text-[11px] shrink-0"
+                                  >
+                                    +1 ficha a {defUnit.name}
+                                  </button>
+                                )}
+                              </div>
+                            );
+                          })}
+                        </div>
+                      );
+                    })()}
+
                     {pendingAttack.applied && (
                       <span className="text-xs font-bold text-emerald-300 flex items-center gap-1">
                         <CheckCircle2 className="w-4 h-4" />
@@ -4195,6 +4546,165 @@ export function MatchCompanion({ units }: MatchCompanionProps) {
                       <li key={i}>{line}</li>
                     ))}
                   </ul>
+                </div>
+              )}
+
+              {/* Active Equipped Items & Multi-Mode Wheel Controls (Utility Belt BTU, Lantern Rings, Batarangs, etc.) */}
+              {(validSelectedUnit.equippedItems?.length ?? 0) > 0 && (
+                <div className="bg-surface-900 border border-amber-500/50 rounded-2xl p-4 space-y-3">
+                  <div className="flex flex-wrap items-center justify-between gap-2">
+                    <h3 className="text-xs font-black uppercase tracking-wider text-amber-300 flex items-center gap-1.5">
+                      <Backpack className="w-4 h-4" /> Equipamiento Activo de {activeUnitCatalog.name} (
+                      {validSelectedUnit.equippedItems!.length})
+                    </h3>
+                    <button
+                      type="button"
+                      onClick={() => {
+                        setShowMapPanel(true);
+                        setMapPanelTab('equip');
+                      }}
+                      className="text-[11px] font-bold text-amber-200 hover:text-white underline"
+                    >
+                      Administrar / Soltar
+                    </button>
+                  </div>
+
+                  <div className="space-y-2.5">
+                    {validSelectedUnit.equippedItems!.map((eq) => {
+                      const activeMode =
+                        eq.modes && eq.modes.length > 0
+                          ? eq.modes.find((m) => m.id === eq.activeModeId) ?? eq.modes[0]
+                          : null;
+                      const wheelActionId = `eq-wheel:${eq.id}`;
+                      const wheelUsed = validSelectedUnit.usedFreePowersThisTurn?.includes(wheelActionId);
+                      const canRollWheel =
+                        isSelectedOwnedByActivePlayer &&
+                        currentPhase === 'actions' &&
+                        !validSelectedUnit.isKO &&
+                        !wheelUsed;
+                      const displayedPowers = activeMode
+                        ? activeMode.grantedPowers
+                        : eq.grantedPowers ?? [];
+                      const displayedMinRange = activeMode?.minRange ?? eq.minRange;
+
+                      return (
+                        <div
+                          key={`active-eq-${eq.id}`}
+                          className="p-3 rounded-xl bg-amber-950/20 border border-amber-400/35 space-y-2 text-xs"
+                        >
+                          <div className="flex flex-wrap items-center justify-between gap-2">
+                            <div className="flex items-center gap-2 min-w-0">
+                              {eq.imageUrl && (
+                                <FigureThumbnail
+                                  src={eq.imageUrl}
+                                  name={eq.name}
+                                  code={eq.unitCode}
+                                  size="xs"
+                                />
+                              )}
+                              <div className="min-w-0">
+                                <p className="font-black text-amber-200">{eq.name}</p>
+                                <div className="flex flex-wrap gap-1 mt-0.5">
+                                  {formatItemModifiers(eq.modifiers) && (
+                                    <span className="px-1.5 py-0.5 rounded bg-emerald-500/20 border border-emerald-400/40 text-emerald-200 font-mono text-[10px] font-bold">
+                                      {formatItemModifiers(eq.modifiers)}
+                                    </span>
+                                  )}
+                                  {displayedMinRange && (
+                                    <span className="px-1.5 py-0.5 rounded bg-sky-500/20 border border-sky-400/40 text-sky-200 font-mono text-[10px] font-bold">
+                                      🎯 Rango mín. {displayedMinRange}
+                                    </span>
+                                  )}
+                                  {displayedPowers.map((pid) => (
+                                    <span
+                                      key={`${eq.id}-${pid}`}
+                                      className="px-1.5 py-0.5 rounded bg-sky-500/20 border border-sky-400/50 text-sky-100 text-[10px] font-bold"
+                                    >
+                                      ⚡ {PAC_BY_ID[pid]?.name_es.split(' (')[0] ?? pid}
+                                    </span>
+                                  ))}
+                                </div>
+                              </div>
+                            </div>
+
+                            {eq.hasWheelRoll && eq.modes && eq.modes.length >= 2 && (
+                              <button
+                                type="button"
+                                disabled={!canRollWheel}
+                                onClick={() => handleRollEquipmentWheel(validSelectedUnit, eq.id)}
+                                className="px-3 py-1.5 rounded-xl bg-amber-500 hover:bg-amber-400 disabled:opacity-40 text-slate-950 font-black text-[11px] shrink-0"
+                                title={
+                                  !isSelectedOwnedByActivePlayer
+                                    ? 'Solo en el turno de este jugador'
+                                    : currentPhase !== 'actions'
+                                    ? 'Solo en Fase 2 (Acciones)'
+                                    : wheelUsed
+                                    ? 'Ya giraste este equipamiento este turno'
+                                    : 'Acción FREE: tirar 1d6 y girar la rueda en sentido horario'
+                                }
+                              >
+                                {wheelUsed ? '🎡 Girado ✓' : '🎡 Girar (FREE · 1d6)'}
+                              </button>
+                            )}
+                          </div>
+
+                          {/* Multi-Mode Wheel Selector (e.g., Utility Belt BTU: Smoke Grenades / Handcuffs / Grapnel Gun / Batarangs / Disguise Kit / First Aid Kit) */}
+                          {eq.modes && eq.modes.length >= 2 && (
+                            <div className="space-y-1.5 pt-1 border-t border-amber-500/20">
+                              <p className="text-[10px] font-bold text-amber-200/90 uppercase">
+                                Modo seleccionado (tocá cualquier opción para ajustarla manualmente según tu tirada/keyword):
+                              </p>
+                              <div className="grid grid-cols-2 sm:grid-cols-3 gap-1.5">
+                                {eq.modes.map((mode, idx) => {
+                                  const isSel = activeMode?.id === mode.id;
+                                  return (
+                                    <button
+                                      key={mode.id}
+                                      type="button"
+                                      disabled={validSelectedUnit.isKO}
+                                      onClick={() =>
+                                        handleSetEquipmentMode(validSelectedUnit, eq.id, mode.id)
+                                      }
+                                      className={`px-2 py-1.5 rounded-lg border text-left transition ${
+                                        isSel
+                                          ? 'bg-amber-500/25 border-amber-300 text-white shadow-sm'
+                                          : 'bg-surface-950/80 border-surface-700 text-slate-300 hover:border-amber-400/50'
+                                      }`}
+                                    >
+                                      <p className="text-[11px] font-black truncate">
+                                        {idx + 1}. {mode.name} {isSel ? '✓' : ''}
+                                      </p>
+                                      <p className="text-[9px] text-slate-400 truncate">
+                                        {mode.grantedPowers.length > 0
+                                          ? mode.grantedPowers
+                                              .map((pid) => PAC_BY_ID[pid]?.name_es.split(' (')[0] ?? pid)
+                                              .join(' + ')
+                                          : mode.minRange
+                                          ? `Rango mín. ${mode.minRange}`
+                                          : 'Efecto especial'}
+                                      </p>
+                                    </button>
+                                  );
+                                })}
+                              </div>
+                              {activeMode && (
+                                <p className="text-[11px] text-slate-200 bg-surface-950/70 rounded-lg px-2.5 py-1.5 leading-snug">
+                                  <strong className="text-amber-300">{activeMode.name}:</strong>{' '}
+                                  {activeMode.description}
+                                </p>
+                              )}
+                            </div>
+                          )}
+
+                          {!eq.modes && eq.effect && (
+                            <p className="text-[11px] text-slate-300 whitespace-pre-line break-words leading-snug">
+                              {getReadableSpanishText(eq.effect, eq.effect)}
+                            </p>
+                          )}
+                        </div>
+                      );
+                    })}
+                  </div>
                 </div>
               )}
 
@@ -4868,9 +5378,12 @@ export function MatchCompanion({ units }: MatchCompanionProps) {
                         </div>
                       )}
 
-                      {/* Blades/Claws/Fangs optional toggle on close attacks */}
+                      {/* Blades/Claws/Fangs optional toggle on close attacks (dial OR equipment) */}
                       {activeAction.attackKind === 'close' &&
-                        activePowers.attack === 'blades_claws_fangs' && (
+                        (activePowers.attack === 'blades_claws_fangs' ||
+                          getActiveEquipmentBonuses(validSelectedUnit.equippedItems).grantedPowerIds.includes(
+                            'blades_claws_fangs'
+                          )) && (
                           <label className="flex items-center gap-2 text-xs text-rose-200 cursor-pointer">
                             <input
                               type="checkbox"
@@ -5283,6 +5796,63 @@ export function MatchCompanion({ units }: MatchCompanionProps) {
                           ))}
                         </div>
 
+                        {/* Official HCUnits Equipment Search (All 339+ Expansions: Utility Belt FFGC & BTU, Batarang, Rings...) */}
+                        <div className="p-2.5 rounded-xl bg-surface-950 border border-amber-500/35 space-y-2 text-xs">
+                          <p className="font-bold text-amber-200">
+                            🔍 Buscar equipamiento oficial HCUnits (todas las expansiones):
+                          </p>
+                          <div className="relative">
+                            <input
+                              type="text"
+                              value={inMatchEqQuery}
+                              onChange={(e) => setInMatchEqQuery(e.target.value)}
+                              placeholder="Ej. Utility Belt, Batarang, Green Lantern Ring, Trick Arrow..."
+                              className="w-full bg-surface-900 border border-surface-700 rounded-lg px-2.5 py-1.5 pr-8 text-white focus:outline-none focus:border-amber-400"
+                            />
+                            {inMatchEqLoading && (
+                              <Loader2 className="w-3.5 h-3.5 text-amber-400 animate-spin absolute right-2.5 top-1/2 -translate-y-1/2" />
+                            )}
+                          </div>
+                          {inMatchEqResults.length > 0 && (
+                            <div className="space-y-1.5 max-h-48 overflow-y-auto pr-1">
+                              {inMatchEqResults.map((eqU) => (
+                                <div
+                                  key={`inm-eq-${eqU.id}`}
+                                  className="flex items-center justify-between gap-2 p-2 rounded-lg bg-surface-900 border border-surface-800"
+                                >
+                                  <div className="flex items-center gap-2 min-w-0">
+                                    <FigureThumbnail
+                                      src={eqU.image_url}
+                                      name={eqU.name}
+                                      code={eqU.unit_code}
+                                      size="xs"
+                                    />
+                                    <div className="min-w-0">
+                                      <p className="font-bold text-white truncate">
+                                        {eqU.name}{' '}
+                                        <span className="text-[9px] font-mono px-1 py-0.5 rounded bg-amber-500/20 text-amber-200 uppercase">
+                                          {eqU.expansion_code}
+                                        </span>
+                                      </p>
+                                      <p className="text-[10px] text-slate-400 truncate">
+                                        {eqU.unit_code} · {eqU.expansion_name}
+                                      </p>
+                                    </div>
+                                  </div>
+                                  <button
+                                    type="button"
+                                    disabled={validSelectedUnit.isKO || equippingOfficialId === eqU.id}
+                                    onClick={() => handleEquipOfficialUnit(validSelectedUnit, eqU)}
+                                    className="px-2.5 py-1 rounded-lg bg-amber-500 hover:bg-amber-400 disabled:opacity-40 text-slate-950 font-black text-[11px] shrink-0"
+                                  >
+                                    {equippingOfficialId === eqU.id ? '...' : '+ Equipar'}
+                                  </button>
+                                </div>
+                              ))}
+                            </div>
+                          )}
+                        </div>
+
                         {/* Custom Equipment Form */}
                         <div className="p-2.5 rounded-xl bg-surface-950 border border-surface-800 space-y-2 text-xs">
                           <p className="font-bold text-slate-300">Equipar objeto personalizado:</p>
@@ -5331,13 +5901,21 @@ export function MatchCompanion({ units }: MatchCompanionProps) {
                               type="button"
                               disabled={validSelectedUnit.isKO || !customEquipName.trim()}
                               onClick={() => {
+                                const explicitMods =
+                                  customEquipSlot === 'none'
+                                    ? {}
+                                    : { [customEquipSlot]: customEquipDelta };
+                                const parsed = parseEquipmentFromCustomText(
+                                  customEquipName.trim(),
+                                  customEquipEffect.trim(),
+                                  explicitMods
+                                );
                                 handleEquipItem(validSelectedUnit, {
                                   name: customEquipName.trim(),
-                                  effect: customEquipEffect.trim() || 'Objeto equipado del mapa',
-                                  modifiers:
-                                    customEquipSlot === 'none'
-                                      ? {}
-                                      : { [customEquipSlot]: customEquipDelta },
+                                  effect: parsed.effect,
+                                  modifiers: parsed.modifiers,
+                                  grantedPowers: parsed.grantedPowers,
+                                  minRange: parsed.minRange,
                                 });
                                 setCustomEquipName('');
                                 setCustomEquipEffect('');

@@ -456,7 +456,7 @@ export async function clientSearchEquipment(
     const data = await fetchJsonDirect<{ units?: Unit[] }>(
       `/api/units?${sp.toString()}`,
       signal,
-      20000
+      60000
     );
     const list = data?.units ?? [];
     if (!query && (!expansion || expansion === 'all') && list.length > 0) {
@@ -465,8 +465,12 @@ export async function clientSearchEquipment(
     return list;
   }
 
-  // Native mobile fallback: fetch directly from featured sets on HCUnits
-  const setIds = expansion && expansion !== 'all' ? [expansion] : ['ffgc', 'mot', 'spv', 'av60', 'xm97', 'smba'];
+  // Native mobile fallback: fetch directly from popular sets including btu (Batman Team-Up) & ffgc
+  const setIds =
+    expansion && expansion !== 'all'
+      ? [expansion]
+      : ['ffgc', 'btu', 'mot', 'spv', 'av60', 'xm97', 'smba', 'not', 'svc', 'm25a'];
+  const equipTypes = new Set(['equipment', 'object', 'special_object', 'relic']);
   const lists = await Promise.all(
     setIds.map(async (sid) => {
       const data = await fetchJsonDirect<{ name?: string; unit_list?: HcUnitsListItem[] }>(
@@ -474,7 +478,7 @@ export async function clientSearchEquipment(
         signal
       );
       return (data?.unit_list ?? [])
-        .filter((u) => u.type === 'equipment')
+        .filter((u) => u.type && equipTypes.has(u.type.toLowerCase()))
         .map((item) => normalizeHcListItem(item, data?.name ?? sid.toUpperCase()));
     })
   );

@@ -1,5 +1,9 @@
 import { NextRequest, NextResponse } from 'next/server';
-import { fetchAllHcUnitsIndex, fetchHcEquipmentCatalog } from '@/lib/hcunits';
+import {
+  fetchAllHcEquipmentIndex,
+  fetchAllHcUnitsIndex,
+  fetchHcEquipmentCatalog,
+} from '@/lib/hcunits';
 import { getExpansions, searchUnits } from '@/lib/repository';
 import { FormatLegality, UnitRarity, Universe } from '@/types/heroclix';
 
@@ -47,9 +51,10 @@ export async function GET(request: NextRequest) {
     includeExpansions ? getExpansions() : Promise.resolve(undefined),
   ]);
 
-  // Background pre-warm of global 339-set index on initial featured load so subsequent global searches are instant
+  // Background pre-warm of global 339-set index + equipment index on initial featured load
   if (!scope && !expansion && !q) {
     void fetchAllHcUnitsIndex().catch(() => {});
+    void fetchAllHcEquipmentIndex().catch(() => {});
   }
 
   return NextResponse.json(

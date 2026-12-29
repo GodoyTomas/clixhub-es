@@ -251,12 +251,21 @@ function buildPlayerState(
       mu.equippedItems = assigned.map((eq) => ({
         id: `eq-init-${eq.id}`,
         unitId: eq.unitId,
+        unitCode: eq.unitCode,
         name: eq.name,
         effect: eq.effect,
         points: eq.freeCost ? 0 : eq.points,
         freeCost: eq.freeCost,
         imageUrl: eq.imageUrl,
         modifiers: eq.modifiers,
+        grantedPowers: eq.grantedPowers,
+        minRange: eq.minRange,
+        modes: eq.modes,
+        activeModeId: eq.activeModeId ?? eq.modes?.[0]?.id,
+        hasWheelRoll: eq.hasWheelRoll,
+        beginningTrigger: eq.beginningTrigger,
+        actionEffect: eq.actionEffect,
+        onHitEffect: eq.onHitEffect,
       }));
     }
     return mu;

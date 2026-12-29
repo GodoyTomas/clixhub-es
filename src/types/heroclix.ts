@@ -70,6 +70,7 @@ export interface UnitTrait {
   name_es?: string;
   description_en: string;
   description_es?: string;
+  powers?: string[];
   icon?: 'star' | 'rally' | 'location' | 'bystander';
 }
 
@@ -179,6 +180,21 @@ export interface TeamMember {
   formats?: FormatLegality[];
 }
 
+export interface EquipmentModeOption {
+  id: string;
+  name: string;
+  description: string;
+  grantedPowers: string[];
+  minRange?: number;
+  modifiers?: Partial<MatchStatModifiers>;
+}
+
+export interface EquipmentActionEffect {
+  kind: 'FREE' | 'POWER';
+  label: string;
+  description: string;
+}
+
 export interface TeamEquipment {
   id: string;
   unitId?: string;
@@ -188,6 +204,14 @@ export interface TeamEquipment {
   freeCost: boolean;
   effect: string;
   modifiers?: Partial<MatchStatModifiers>;
+  grantedPowers?: string[];
+  minRange?: number;
+  modes?: EquipmentModeOption[];
+  activeModeId?: string;
+  hasWheelRoll?: boolean;
+  beginningTrigger?: string;
+  actionEffect?: EquipmentActionEffect;
+  onHitEffect?: string;
   assignedToInstanceId?: string;
   imageUrl?: string;
 }
@@ -217,12 +241,21 @@ export type MatchPhase = 'beginning' | 'actions' | 'clearing';
 export interface EquippedItem {
   id: string;
   unitId?: string;
+  unitCode?: string;
   name: string;
   effect: string;
   points?: number;
   freeCost?: boolean;
   imageUrl?: string;
   modifiers?: Partial<MatchStatModifiers>;
+  grantedPowers?: string[];
+  minRange?: number;
+  modes?: EquipmentModeOption[];
+  activeModeId?: string;
+  hasWheelRoll?: boolean;
+  beginningTrigger?: string;
+  actionEffect?: EquipmentActionEffect;
+  onHitEffect?: string;
 }
 
 export interface InheritedAbility {

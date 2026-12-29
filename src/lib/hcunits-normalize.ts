@@ -354,6 +354,7 @@ export function normalizeHcDetail(detail: HcUnitsDetail, setName: string): Unit 
         name_en: sp.name ?? 'TRAIT',
         description_en: descEn,
         description_es: descEs,
+        powers: Array.isArray(sp.powers) ? sp.powers : undefined,
         icon: 'star',
       });
     } else if (

@@ -1,4 +1,5 @@
 import { getPacPower } from '@/data/pac-powers';
+import { getActiveEquipmentBonuses } from '@/lib/equipment-effects';
 import { getUnitSizeProfile } from '@/lib/size-rules';
 import { getReadableSpanishText } from '@/lib/translator';
 import {
@@ -273,15 +274,7 @@ export function getEffectiveCombatStats(
 ): EffectiveCombatStats {
   const click = unit.dial.find((d) => d.click === matchUnit.currentClick) ?? unit.dial[0];
   const mods = matchUnit.modifiers ?? { speed: 0, attack: 0, defense: 0, damage: 0 };
-  const equipBonus = (matchUnit.equippedItems ?? []).reduce(
-    (acc, item) => ({
-      speed: acc.speed + (item.modifiers?.speed ?? 0),
-      attack: acc.attack + (item.modifiers?.attack ?? 0),
-      defense: acc.defense + (item.modifiers?.defense ?? 0),
-      damage: acc.damage + (item.modifiers?.damage ?? 0),
-    }),
-    { speed: 0, attack: 0, defense: 0, damage: 0 }
-  );
+  const eqBonuses = getActiveEquipmentBonuses(matchUnit.equippedItems);
   const inhBonus = (matchUnit.inheritedAbilities ?? []).reduce(
     (acc, inh) => ({
       speed: acc.speed + (inh.statBonus?.speed ?? 0),
@@ -295,11 +288,11 @@ export function getEffectiveCombatStats(
     typeof raw === 'number' ? Math.max(0, raw + mod + eq + inh) : 0;
 
   return {
-    speed: val(click?.speed.value, mods.speed, equipBonus.speed, inhBonus.speed),
-    attack: val(click?.attack.value, mods.attack, equipBonus.attack, inhBonus.attack),
-    defense: val(click?.defense.value, mods.defense, equipBonus.defense, inhBonus.defense),
-    damage: val(click?.damage.value, mods.damage, equipBonus.damage, inhBonus.damage),
-    range: unit.range ?? 0,
+    speed: val(click?.speed.value, mods.speed, eqBonuses.modifiers.speed, inhBonus.speed),
+    attack: val(click?.attack.value, mods.attack, eqBonuses.modifiers.attack, inhBonus.attack),
+    defense: val(click?.defense.value, mods.defense, eqBonuses.modifiers.defense, inhBonus.defense),
+    damage: val(click?.damage.value, mods.damage, eqBonuses.modifiers.damage, inhBonus.damage),
+    range: Math.max(unit.range ?? 0, eqBonuses.minRange),
     targets: Math.max(1, unit.targets ?? 1),
   };
 }
@@ -335,6 +328,7 @@ export function calculateDefenderEffectiveDefense(
   const click =
     defenderUnit.dial.find((d) => d.click === defenderState.currentClick) ?? null;
   const active = getActivePowerIds(click, defenderState.outwittedSlots);
+  const eqPowers = new Set(getActiveEquipmentBonuses(defenderState.equippedItems).grantedPowerIds);
 
   let defense = stats.defense;
   const bonuses: string[] = [];
@@ -348,13 +342,27 @@ export function calculateDefenderEffectiveDefense(
     defense += 1;
     bonuses.push('+1 Terreno Difícil');
   }
-  if (attackKind === 'range' && active.defense === 'energy_shield_deflection') {
+  if (
+    attackKind === 'range' &&
+    (active.defense === 'energy_shield_deflection' || eqPowers.has('energy_shield_deflection'))
+  ) {
     defense += 2;
-    bonuses.push('+2 Escudo de Energía');
+    bonuses.push(
+      active.defense === 'energy_shield_deflection'
+        ? '+2 Escudo de Energía'
+        : '+2 Escudo de Energía (Equipo)'
+    );
   }
-  if (attackKind === 'close' && active.defense === 'combat_reflexes') {
+  if (
+    attackKind === 'close' &&
+    (active.defense === 'combat_reflexes' || eqPowers.has('combat_reflexes'))
+  ) {
     defense += 2;
-    bonuses.push('+2 Reflejos de Combate');
+    bonuses.push(
+      active.defense === 'combat_reflexes'
+        ? '+2 Reflejos de Combate'
+        : '+2 Reflejos de Combate (Equipo)'
+    );
   }
 
   return { defense, bonuses };
@@ -365,15 +373,17 @@ export function calculateDamageAfterReducers(
   isPenetrating: boolean,
   defenderClick: DialClick | null,
   defenderOutwittedSlots: PowerSlot[] = [],
-  imperviousEvaded = false
+  imperviousEvaded = false,
+  extraPowerIds: string[] = []
 ): { finalDamage: number; reducerNote: string | null } {
   const dmg = Math.max(0, rawDamage);
   if (dmg === 0) return { finalDamage: 0, reducerNote: null };
 
   const active = getActivePowerIds(defenderClick, defenderOutwittedSlots);
-  const defPower = active.defense;
+  const allDef = new Set<string>(extraPowerIds);
+  if (active.defense) allDef.add(active.defense);
 
-  if (defPower === 'invincible') {
+  if (allDef.has('invincible')) {
     const reduced = Math.max(0, Math.min(3, dmg) - 2);
     return {
       finalDamage: reduced,
@@ -386,11 +396,11 @@ export function calculateDamageAfterReducers(
   if (isPenetrating) {
     return {
       finalDamage: dmg,
-      reducerNote: defPower ? 'Daño penetrante ignora reductores normales' : null,
+      reducerNote: allDef.size > 0 ? 'Daño penetrante ignora reductores normales' : null,
     };
   }
 
-  if (defPower === 'impervious') {
+  if (allDef.has('impervious')) {
     if (imperviousEvaded) {
       return { finalDamage: 0, reducerNote: 'Impenetrable (5-6): daño reducido a 0' };
     }
@@ -400,14 +410,14 @@ export function calculateDamageAfterReducers(
     };
   }
 
-  if (defPower === 'invulnerability') {
+  if (allDef.has('invulnerability')) {
     return {
       finalDamage: Math.max(0, dmg - 2),
       reducerNote: 'Invulnerabilidad reduce el daño en 2',
     };
   }
 
-  if (defPower === 'toughness') {
+  if (allDef.has('toughness')) {
     return {
       finalDamage: Math.max(0, dmg - 1),
       reducerNote: 'Dureza reduce el daño en 1',
@@ -473,6 +483,9 @@ export function getAvailableUnitActions(
 
   const click = unit.dial.find((d) => d.click === matchUnit.currentClick) ?? null;
   const active = getActivePowerIds(click, matchUnit.outwittedSlots);
+  const eqBonuses = getActiveEquipmentBonuses(matchUnit.equippedItems);
+  const eqPowers = new Set(eqBonuses.grantedPowerIds);
+  const hasPower = (slot: PowerSlot, id: string) => active[slot] === id || eqPowers.has(id);
   const stats = getEffectiveCombatStats(unit, matchUnit);
   const usedFree = new Set(matchUnit.usedFreePowersThisTurn ?? []);
 
@@ -516,7 +529,7 @@ export function getAvailableUnitActions(
       ? 'Fuera de momento (PAC 2026): solo se activa en Fase 1 (Inicio de Turno).'
       : undefined;
 
-  const hasBattleFury = active.damage === 'battle_fury';
+  const hasBattleFury = hasPower('damage', 'battle_fury');
   const sizeProfile = getUnitSizeProfile(unit);
   const reachTag = sizeProfile.giantReach > 0 ? ` · Giant Reach ${sizeProfile.giantReach}` : '';
   const hasEnemies = turnCtx?.hasLivingEnemies ?? true;
@@ -540,19 +553,23 @@ export function getAvailableUnitActions(
     : undefined;
 
   const halfSpeed = Math.ceil(stats.speed / 2);
-  const hasMoveThrough = Boolean(
-    unit.improved_abilities?.some(
-      (ia) =>
-        ia.type === 'movement' &&
-        ia.codes.some((c) => c.toLowerCase().includes('character') || c.toLowerCase().includes('move through'))
-    )
-  );
+  const hasMoveThrough =
+    eqBonuses.hasMoveThroughCharacters ||
+    Boolean(
+      unit.improved_abilities?.some(
+        (ia) =>
+          ia.type === 'movement' &&
+          ia.codes.some((c) => c.toLowerCase().includes('character') || c.toLowerCase().includes('move through'))
+      )
+    );
+  const eqPrefix = (slot: 'speed' | 'attack' | 'defense' | 'damage', id: string) =>
+    eqPowers.has(id) && active[slot] !== id ? '🎒 ' : '';
   const hasAutoBreakAway =
-    active.speed === 'leap_climb' ||
-    active.speed === 'phasing_teleport' ||
-    active.speed === 'hypersonic_speed' ||
+    hasPower('speed', 'leap_climb') ||
+    hasPower('speed', 'phasing_teleport') ||
+    hasPower('speed', 'hypersonic_speed') ||
     hasMoveThrough;
-  const hasPlasticity = active.speed === 'plasticity';
+  const hasPlasticity = hasPower('speed', 'plasticity');
 
   // Surface any OUTWITTED powers explicitly as blocked with rule justification!
   if (click && matchUnit.outwittedSlots && matchUnit.outwittedSlots.length > 0) {
@@ -580,13 +597,15 @@ export function getAvailableUnitActions(
     }
   }
 
-  // Beginning / FREE powers from current click
-  if (active.damage === 'leadership') {
+  // Beginning / FREE powers from current click OR active equipped items!
+  if (hasPower('damage', 'leadership')) {
     const used = usedFree.has('leadership');
     actions.push({
       id: 'leadership',
       kind: 'FREE',
-      label: 'Ejecutar Liderazgo (1d6)',
+      label: eqPowers.has('leadership') && active.damage !== 'leadership'
+        ? '🎒 Liderazgo (Equipo · 1d6)'
+        : 'Ejecutar Liderazgo (1d6)',
       description: 'Inicio de turno: +1 acción total. Con 5-6 retira 1 ficha a un aliado adyacente de menor costo.',
       costsActionToken: false,
       canExecute: canTakeBeginning && !used,
@@ -599,19 +618,24 @@ export function getAvailableUnitActions(
     });
   }
 
-  if (active.defense === 'willpower' || sizeProfile.hasGreatSize) {
+  if (hasPower('defense', 'willpower') || sizeProfile.hasGreatSize) {
     const used = usedFree.has('willpower');
     const hasTokens = matchUnit.actionTokens > 0;
     const isGreatSizeWp = sizeProfile.hasGreatSize;
-    const targetRange = isGreatSizeWp ? '3-6' : '5-6';
+    const hasRingBoost = eqBonuses.hasWillpowerBoost && active.defense === 'willpower';
+    const targetRange = isGreatSizeWp ? '3-6' : hasRingBoost ? '4-6' : '5-6';
     actions.push({
       id: 'willpower',
       kind: 'FREE',
       label: isGreatSizeWp
         ? `Fuerza de Voluntad · Great Size (1d6 · ${targetRange})`
-        : 'Fuerza de Voluntad (1d6 · 5-6)',
+        : eqPowers.has('willpower') && active.defense !== 'willpower'
+        ? `🎒 Fuerza de Voluntad (Equipo · 1d6 · ${targetRange})`
+        : `Fuerza de Voluntad (1d6 · ${targetRange})`,
       description: isGreatSizeWp
         ? `Inicio de turno (Great Size · ${sizeProfile.labelEs}): lanza 1d6; con 3, 4, 5 o 6 retira 1 ficha de acción de esta figura.`
+        : hasRingBoost
+        ? 'Inicio de turno (Anillo +1 a Willpower): lanza 1d6; con 4-6 retira 1 ficha de acción.'
         : 'Inicio de turno: lanza 1d6; con 5-6 retira 1 ficha de acción de esta figura.',
       costsActionToken: false,
       canExecute: canTakeBeginning && !used && hasTokens,
@@ -622,13 +646,13 @@ export function getAvailableUnitActions(
         : beginningBlockedReason,
       ruleJustification: isGreatSizeWp
         ? 'Reglamento 2026 · Great Size otorga Willpower integrada (3–6 en 1d6, Fase 1 Inicio).'
-        : 'PAC 2026 · Inicio de turno (Fase 1 · 1d6 · 5-6 retira 1 ficha, sin costo de acción).',
+        : 'PAC 2026 · Inicio de turno (Fase 1 · retira 1 ficha, sin costo de acción).',
       requiresTarget: 'none',
       powerId: 'willpower',
     });
   }
 
-  if (active.attack === 'poison') {
+  if (hasPower('attack', 'poison')) {
     const used = usedFree.has('poison');
     const moved = Boolean(matchUnit.movedThisTurn);
     const poisonBlocked = phaseBlockedReason
@@ -652,12 +676,12 @@ export function getAvailableUnitActions(
     });
   }
 
-  if (active.speed === 'sidestep') {
+  if (hasPower('speed', 'sidestep')) {
     const used = usedFree.has('sidestep');
     actions.push({
       id: 'sidestep',
       kind: 'FREE',
-      label: 'Paso Lateral (Sidestep)',
+      label: `${eqPrefix('speed', 'sidestep')}Paso Lateral (Sidestep)`,
       description: 'FREE: Mueve hasta 2 casillas sin recibir ficha de acción.',
       costsActionToken: false,
       canExecute: isActionsPhase && !used,
@@ -668,7 +692,7 @@ export function getAvailableUnitActions(
     });
   }
 
-  if (active.damage === 'outwit') {
+  if (hasPower('damage', 'outwit')) {
     const used = usedFree.has('outwit');
     const outwitBlocked = phaseBlockedReason
       ? phaseBlockedReason
@@ -678,7 +702,7 @@ export function getAvailableUnitActions(
     actions.push({
       id: 'outwit',
       kind: 'FREE',
-      label: 'Anular (Outwit · Rango mín. 4)',
+      label: `${eqPrefix('damage', 'outwit')}Anular (Outwit · Rango mín. 4)`,
       description: 'FREE (Rango mínimo 4): Elige un rival en alcance y LOF para anular un poder hasta tu próximo turno.',
       costsActionToken: false,
       canExecute: !outwitBlocked,
@@ -689,12 +713,12 @@ export function getAvailableUnitActions(
     });
   }
 
-  if (active.damage === 'perplex') {
+  if (hasPower('damage', 'perplex')) {
     const used = usedFree.has('perplex');
     actions.push({
       id: 'perplex',
       kind: 'FREE',
-      label: 'Perplejidad (Perplex · Rango mín. 4)',
+      label: `${eqPrefix('damage', 'perplex')}Perplejidad (Perplex · Rango mín. 4)`,
       description: 'FREE (Rango mínimo 4): Modifica +1 o -1 un valor de combate (Daño solo +1) en alcance y LOF.',
       costsActionToken: false,
       canExecute: isActionsPhase && !used,
@@ -751,11 +775,11 @@ export function getAvailableUnitActions(
     requiresTarget: 'none',
   });
 
-  if (active.speed === 'charge') {
+  if (hasPower('speed', 'charge')) {
     actions.push({
       id: 'charge',
       kind: 'POWER',
-      label: `Carga (${halfSpeed} cas. + Ataque CLOSE${reachTag})`,
+      label: `${eqPrefix('speed', 'charge')}Carga (${halfSpeed} cas. + Ataque CLOSE${reachTag})`,
       description: `POWER: Mueve hasta ${halfSpeed} casillas (½ Vel) y realiza un ataque cuerpo a cuerpo${
         sizeProfile.giantReach > 0
           ? ` hasta a ${sizeProfile.giantReach} casillas (Giant Reach, ignora Stealth y elevación).`
@@ -771,7 +795,7 @@ export function getAvailableUnitActions(
     });
   }
 
-  if (active.speed === 'running_shot') {
+  if (hasPower('speed', 'running_shot')) {
     const rsBlocked =
       costedBlockedReason ??
       (hasBattleFury
@@ -782,7 +806,7 @@ export function getAvailableUnitActions(
     actions.push({
       id: 'running_shot',
       kind: 'POWER',
-      label: `Disparo en Carrera (${halfSpeed} cas. + RANGE)`,
+      label: `${eqPrefix('speed', 'running_shot')}Disparo en Carrera (${halfSpeed} cas. + RANGE)`,
       description: `POWER: Mueve hasta ${halfSpeed} casillas (½ Vel) y realiza un ataque a distancia (Rango ${stats.range}).`,
       costsActionToken: true,
       canExecute: !rsBlocked,
@@ -794,11 +818,11 @@ export function getAvailableUnitActions(
     });
   }
 
-  if (active.speed === 'hypersonic_speed') {
+  if (hasPower('speed', 'hypersonic_speed')) {
     actions.push({
       id: 'hypersonic_speed',
       kind: 'POWER',
-      label: `Velocidad Hipersónica (${stats.speed} cas. + Ataque)`,
+      label: `${eqPrefix('speed', 'hypersonic_speed')}Velocidad Hipersónica (${stats.speed} cas. + Ataque)`,
       description: `POWER: Mueve hasta ${stats.speed} casillas, ataca (cuerpo a cuerpo o distancia) y completa movimiento.`,
       costsActionToken: true,
       canExecute: canTakeCosted && hasTargetableEnemies,
@@ -810,11 +834,11 @@ export function getAvailableUnitActions(
     });
   }
 
-  if (active.speed === 'flurry') {
+  if (hasPower('speed', 'flurry')) {
     actions.push({
       id: 'flurry',
       kind: 'CLOSE',
-      label: 'Ráfaga (Flurry · 2 Ataques CLOSE)',
+      label: `${eqPrefix('speed', 'flurry')}Ráfaga (Flurry · 2 Ataques CLOSE)`,
       description: 'CLOSE: Realiza hasta dos ataques cuerpo a cuerpo consecutivos.',
       costsActionToken: true,
       canExecute: canTakeCosted && hasTargetableEnemies,
@@ -826,11 +850,11 @@ export function getAvailableUnitActions(
     });
   }
 
-  if (active.speed === 'phasing_teleport') {
+  if (hasPower('speed', 'phasing_teleport')) {
     actions.push({
       id: 'phasing_teleport',
       kind: 'MOVE',
-      label: `Fase / Teletransporte (${stats.speed} cas.)`,
+      label: `${eqPrefix('speed', 'phasing_teleport')}Fase / Teletransporte (${stats.speed} cas.)`,
       description: `MOVE: Mueve hasta ${stats.speed} casillas ignorando terreno y personajes (Break Away auto).`,
       costsActionToken: true,
       canExecute: canTakeCosted,
@@ -842,15 +866,15 @@ export function getAvailableUnitActions(
   }
 
   // Standard CLOSE Attack (with Exploit Weakness / Close Combat Expert / Giant Reach awareness)
-  const hasExploit = active.damage === 'exploit_weakness';
-  const hasCCE = active.damage === 'close_combat_expert';
+  const hasExploit = hasPower('damage', 'exploit_weakness');
+  const hasCCE = hasPower('damage', 'close_combat_expert');
   actions.push({
     id: 'close_attack',
     kind: 'CLOSE',
     label: hasExploit
-      ? `Ataque CLOSE + Explotar Debilidad (Penetrante${reachTag})`
+      ? `${eqPrefix('damage', 'exploit_weakness')}Ataque CLOSE + Explotar Debilidad (Penetrante${reachTag})`
       : hasCCE
-      ? `Ataque CLOSE (+1 ATQ / +1 DAÑ CCE${reachTag})`
+      ? `${eqPrefix('damage', 'close_combat_expert')}Ataque CLOSE (+1 ATQ / +1 DAÑ CCE${reachTag})`
       : `Ataque Cuerpo a Cuerpo (ATQ ${stats.attack} · DAÑ ${stats.damage}${reachTag})`,
     description: hasExploit
       ? `CLOSE: El daño de este ataque es penetrante (ignora reductores estándar)${
@@ -870,8 +894,8 @@ export function getAvailableUnitActions(
   });
 
   // Standard RANGE Attack (always evaluated so player sees explicit justification if blocked by Range 0 or Battle Fury!)
-  const hasPenBlast = active.attack === 'penetrating_psychic_blast';
-  const hasRCE = active.damage === 'ranged_combat_expert';
+  const hasPenBlast = hasPower('attack', 'penetrating_psychic_blast');
+  const hasRCE = hasPower('damage', 'ranged_combat_expert');
   const rangeBlockedReason =
     stats.range <= 0
       ? 'No disponible (Regla 2.1): esta figura tiene Rango 0 (solo cuerpo a cuerpo).'
@@ -883,9 +907,9 @@ export function getAvailableUnitActions(
     id: 'range_attack',
     kind: 'RANGE',
     label: hasPenBlast
-      ? `Rayo Psíquico Penetrante (Rango ${stats.range})`
+      ? `${eqPrefix('attack', 'penetrating_psychic_blast')}Rayo Psíquico Penetrante (Rango ${stats.range})`
       : hasRCE
-      ? `Ataque RANGE (+1 ATQ / +1 DAÑ RCE)`
+      ? `${eqPrefix('damage', 'ranged_combat_expert')}Ataque RANGE (+1 ATQ / +1 DAÑ RCE · Rango ${stats.range})`
       : `Ataque a Distancia (Rango ${stats.range} · ${stats.targets} obj.)`,
     description: hasPenBlast
       ? 'RANGE: Ataque a distancia con daño penetrante (ignora reductores estándar).'
@@ -901,14 +925,14 @@ export function getAvailableUnitActions(
   });
 
   // Special Attack / Defense / Damage POWER actions
-  if (active.attack === 'pulse_wave') {
+  if (hasPower('attack', 'pulse_wave')) {
     const pwBlocked = hasBattleFury
       ? 'Bloqueada por Furia de Batalla (PAC 2026): Pulse Wave es una acción RANGE.'
       : costedBlockedReason ?? enemyBlockedReason;
     actions.push({
       id: 'pulse_wave',
       kind: 'RANGE',
-      label: 'Onda de Pulso (Pulse Wave · Rango fijo 4)',
+      label: `${eqPrefix('attack', 'pulse_wave')}Onda de Pulso (Pulse Wave · Rango fijo 4)`,
       description: 'RANGE (Rango fijo 4): Ignora poderes de los demás en alcance. Inflige 1 de daño a cada objetivo (o impreso si es 1 solo).',
       costsActionToken: true,
       canExecute: !pwBlocked,
@@ -921,11 +945,11 @@ export function getAvailableUnitActions(
     });
   }
 
-  if (active.attack === 'quake') {
+  if (hasPower('attack', 'quake')) {
     actions.push({
       id: 'quake',
       kind: 'CLOSE',
-      label: 'Terremoto (Quake)',
+      label: `${eqPrefix('attack', 'quake')}Terremoto (Quake)`,
       description: 'CLOSE: Ataca a todos los rivales adyacentes (2 daño + Knockback) y destruye todo el terreno destructible adyacente.',
       costsActionToken: true,
       canExecute: canTakeCosted && hasTargetableEnemies,
@@ -937,11 +961,11 @@ export function getAvailableUnitActions(
     });
   }
 
-  if (active.attack === 'incapacitate') {
+  if (hasPower('attack', 'incapacitate')) {
     actions.push({
       id: 'incapacitate',
       kind: stats.range > 0 && !hasBattleFury ? 'RANGE' : 'CLOSE',
-      label: 'Incapacitar (Incapacitate)',
+      label: `${eqPrefix('attack', 'incapacitate')}Incapacitar (Incapacitate)`,
       description: 'Coloca 1 ficha de acción al objetivo golpeado (o 1 daño penetrante si ya tiene 2 fichas).',
       costsActionToken: true,
       canExecute: canTakeCosted && hasTargetableEnemies,
@@ -953,11 +977,11 @@ export function getAvailableUnitActions(
     });
   }
 
-  if (active.attack === 'mind_control') {
+  if (hasPower('attack', 'mind_control')) {
     actions.push({
       id: 'mind_control',
       kind: stats.range > 0 && !hasBattleFury ? 'RANGE' : 'CLOSE',
-      label: 'Control Mental (Mind Control · Rango mín. 4)',
+      label: `${eqPrefix('attack', 'mind_control')}Control Mental (Mind Control · Rango mín. 4)`,
       description: 'Si impacta, el objetivo se vuelve aliado temporal para mover o atacar.',
       costsActionToken: true,
       canExecute: canTakeCosted && hasTargetableEnemies,
@@ -969,11 +993,11 @@ export function getAvailableUnitActions(
     });
   }
 
-  if (active.attack === 'telekinesis') {
+  if (hasPower('attack', 'telekinesis')) {
     actions.push({
       id: 'telekinesis',
       kind: 'POWER',
-      label: 'Telequinesis (TK · Rango mín. 4)',
+      label: `${eqPrefix('attack', 'telekinesis')}Telequinesis (TK · Rango mín. 4)`,
       description: 'POWER (Rango mínimo 4): Coloca un aliado u objeto en alcance y línea de visión en otra casilla en rango.',
       costsActionToken: true,
       canExecute: canTakeCosted,
@@ -984,11 +1008,11 @@ export function getAvailableUnitActions(
     });
   }
 
-  if (active.speed === 'force_blast') {
+  if (hasPower('speed', 'force_blast')) {
     actions.push({
       id: 'force_blast',
       kind: 'POWER',
-      label: 'Onda de Fuerza (Force Blast · Rango mín. 4)',
+      label: `${eqPrefix('speed', 'force_blast')}Onda de Fuerza (Force Blast · Rango mín. 4)`,
       description: 'POWER (Rango mínimo 4): Empuja (Knockback) 1d6 casillas a un rival en alcance y LOF.',
       costsActionToken: true,
       canExecute: canTakeCosted && hasTargetableEnemies,
@@ -999,11 +1023,11 @@ export function getAvailableUnitActions(
     });
   }
 
-  if (active.defense === 'regeneration') {
+  if (hasPower('defense', 'regeneration')) {
     actions.push({
       id: 'regeneration',
       kind: 'POWER',
-      label: 'Regeneración (1d6 - 2 clics)',
+      label: `${eqPrefix('defense', 'regeneration')}Regeneración (1d6 - 2 clics)`,
       description: 'POWER: Lanza 1d6, resta 2 (mín. 0) y cura automáticamente esa cantidad de clics.',
       costsActionToken: true,
       canExecute: canTakeCosted && matchUnit.currentClick > 1,
@@ -1018,11 +1042,11 @@ export function getAvailableUnitActions(
     });
   }
 
-  if (active.damage === 'support') {
+  if (hasPower('damage', 'support')) {
     actions.push({
       id: 'support',
       kind: 'POWER',
-      label: 'Apoyo / Curar Aliado (1d6 - 2)',
+      label: `${eqPrefix('damage', 'support')}Apoyo / Curar Aliado (1d6 - 2)`,
       description: 'POWER: Lanza 1d6 y cura a un aliado adyacente (resultado - 2, mín. 1 si nadie está trabado).',
       costsActionToken: true,
       canExecute: canTakeCosted,
@@ -1033,11 +1057,11 @@ export function getAvailableUnitActions(
     });
   }
 
-  if (active.defense === 'barrier') {
+  if (hasPower('defense', 'barrier')) {
     actions.push({
       id: 'barrier',
       kind: 'POWER',
-      label: 'Barrera (Barrier · Rango mín. 4)',
+      label: `${eqPrefix('defense', 'barrier')}Barrera (Barrier · Rango mín. 4)`,
       description: 'POWER (Rango mínimo 4): Coloca hasta 4 marcadores de terreno bloqueante hasta tu próximo turno.',
       costsActionToken: true,
       canExecute: canTakeCosted,
@@ -1048,12 +1072,12 @@ export function getAvailableUnitActions(
     });
   }
 
-  if (active.attack === 'smoke_cloud') {
+  if (hasPower('attack', 'smoke_cloud')) {
     const used = usedFree.has('smoke_cloud');
     actions.push({
       id: 'smoke_cloud',
       kind: 'FREE',
-      label: 'Nube de Humo (Smoke Cloud · Rango mín. 4)',
+      label: `${eqPrefix('attack', 'smoke_cloud')}Nube de Humo (Smoke Cloud · Rango mín. 4)`,
       description: 'FREE (Rango mínimo 4): Coloca hasta 6 marcadores de terreno difícil (-1 ATQ a rivales dentro).',
       costsActionToken: false,
       canExecute: isActionsPhase && !used,
@@ -1161,6 +1185,66 @@ export function getAvailableUnitActions(
       costsActionToken: costsToken,
       rollHint,
     });
+  }
+
+  // Equipped items triggers & active actions (Utility Belt wheel, One-Shot beginning flip, Lantern Ring POWER, Grapnel Launcher FREE)
+  for (const item of matchUnit.equippedItems ?? []) {
+    if (item.beginningTrigger) {
+      const actionId = `eq-beg:${item.id}`;
+      const used = usedFree.has(actionId);
+      actions.push({
+        id: actionId,
+        kind: 'FREE',
+        label: `🎒 ${item.name} · Inicio de Turno`,
+        description: item.beginningTrigger,
+        costsActionToken: false,
+        canExecute: canTakeBeginning && !used,
+        disabledReason: used ? 'Ya activado en este inicio de turno.' : beginningBlockedReason,
+        ruleJustification: `Equipamiento (${item.name}) · Disparo automático de Fase 1 (Inicio de Turno).`,
+        requiresTarget: 'none',
+      });
+    }
+
+    if (item.hasWheelRoll && item.modes && item.modes.length >= 2) {
+      const actionId = `eq-wheel:${item.id}`;
+      const used = usedFree.has(actionId);
+      const currentMode =
+        item.modes.find((m) => m.id === item.activeModeId) ?? item.modes[0];
+      actions.push({
+        id: actionId,
+        kind: 'FREE',
+        label: `🎡 Girar ${item.name} (FREE · 1d6 · Actual: ${currentMode.name})`,
+        description: `FREE: Tira 1d6 y gira ${item.name} en sentido horario hasta esa cantidad de modos para cambiar los poderes otorgados.`,
+        costsActionToken: false,
+        canExecute: isActionsPhase && !used,
+        disabledReason: phaseBlockedReason ?? (used ? 'Ya giraste este equipamiento este turno.' : undefined),
+        ruleJustification: `Equipamiento (${item.name}) · Acción FREE en Fase 2 (1 vez por turno).`,
+        requiresTarget: 'none',
+        rollHint: 'd6',
+      });
+    }
+
+    if (item.actionEffect) {
+      const actionId = `eq-action:${item.id}`;
+      const isFree = item.actionEffect.kind === 'FREE';
+      const used = usedFree.has(actionId);
+      actions.push({
+        id: actionId,
+        kind: item.actionEffect.kind,
+        label: `🎒 ${item.actionEffect.label}`,
+        description: item.actionEffect.description,
+        costsActionToken: !isFree,
+        canExecute: isFree ? isActionsPhase && !used : canTakeCosted,
+        disabledReason: isFree
+          ? phaseBlockedReason ?? (used ? 'Ya activado este turno.' : undefined)
+          : costedBlockedReason,
+        ruleJustification: isFree
+          ? `Equipamiento (${item.name}) · Acción FREE en Fase 2 (no consume ficha).`
+          : `Equipamiento (${item.name}) · Acción POWER (${costedOkJustification})`,
+        requiresTarget: 'none',
+        rollHint: detectTextRollHint(item.actionEffect.description),
+      });
+    }
   }
 
   // Colossal Retaliation (FREE counter-attack when printed on the Colossal's card!)

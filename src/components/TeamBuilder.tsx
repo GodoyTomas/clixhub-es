@@ -35,6 +35,11 @@ import {
   clientSearchGlobalUnits,
 } from '@/lib/catalog-client';
 import { calculateThemeTeam, POINT_LIMIT_OPTIONS } from '@/lib/match-rules';
+import {
+  parseEquipmentFromCustomText,
+  parseEquipmentFromUnit,
+} from '@/lib/equipment-effects';
+import { PAC_BY_ID } from '@/data/pac-powers';
 import { decodeSharedTeam, encodeSharedTeam } from '@/lib/team-share';
 import { FormatLegality, PowerSlot, Unit } from '@/types/heroclix';
 import { getReadableSpanishText } from '@/lib/translator';
@@ -86,6 +91,7 @@ export function TeamBuilder({ units }: TeamBuilderProps) {
   const [loadingMotBatmans, setLoadingMotBatmans] = useState(false);
   const [equipmentCatalog, setEquipmentCatalog] = useState<Unit[]>([]);
   const [loadingEquipment, setLoadingEquipment] = useState(false);
+  const [addingEquipmentId, setAddingEquipmentId] = useState<string | null>(null);
   const [customEqName, setCustomEqName] = useState('');
   const [customEqPts, setCustomEqPts] = useState(5);
   const [customEqFree, setCustomEqFree] = useState(false);
@@ -176,28 +182,44 @@ export function TeamBuilder({ units }: TeamBuilderProps) {
 
   const handleAddOfficialEquipment = async (eq: Unit, freeCost: boolean) => {
     if (!activeTeam) return;
+    setAddingEquipmentId(eq.id);
     const pts = eq.point_values[0] ?? 0;
-    let effectText = `Equipamiento oficial (${eq.expansion_name})`;
     try {
       const detail = await clientFetchUnitDetail(eq.id);
       if (detail) {
-        const firstDesc =
-          detail.traits[0]?.description_es ||
-          detail.traits[0]?.description_en ||
-          detail.special_powers[0]?.description_es ||
-          detail.special_powers[0]?.description_en;
-        if (firstDesc) effectText = firstDesc;
+        const parsed = parseEquipmentFromUnit(detail);
+        addEquipmentToTeam(activeTeam.id, {
+          unitId: eq.id,
+          unitCode: eq.unit_code,
+          name: `${eq.name} [${eq.expansion_code.toUpperCase()}]`,
+          points: pts,
+          freeCost,
+          effect: parsed.effect,
+          modifiers: parsed.modifiers,
+          grantedPowers: parsed.grantedPowers,
+          minRange: parsed.minRange,
+          modes: parsed.modes,
+          activeModeId: parsed.activeModeId,
+          hasWheelRoll: parsed.hasWheelRoll,
+          beginningTrigger: parsed.beginningTrigger,
+          actionEffect: parsed.actionEffect,
+          onHitEffect: parsed.onHitEffect,
+          imageUrl: eq.image_url,
+        });
+        return;
       }
     } catch {
-      // keep fallback description
+      // fallback below
+    } finally {
+      setAddingEquipmentId(null);
     }
     addEquipmentToTeam(activeTeam.id, {
       unitId: eq.id,
       unitCode: eq.unit_code,
-      name: eq.name,
+      name: `${eq.name} [${eq.expansion_code.toUpperCase()}]`,
       points: pts,
       freeCost,
-      effect: effectText,
+      effect: `Equipamiento oficial (${eq.expansion_name})`,
       imageUrl: eq.image_url,
     });
   };
@@ -870,10 +892,47 @@ export function TeamBuilder({ units }: TeamBuilderProps) {
                           />
                         )}
                         <div className="min-w-0">
-                          <p className="font-bold text-amber-200">{eq.name}</p>
+                          <div className="flex flex-wrap items-center gap-1.5">
+                            <p className="font-bold text-amber-200">{eq.name}</p>
+                            {eq.unitCode && (
+                              <span className="px-1.5 py-0.5 rounded bg-surface-800 border border-surface-700 text-[9px] font-mono text-slate-300">
+                                {eq.unitCode}
+                              </span>
+                            )}
+                          </div>
                           <p className="text-[11px] text-slate-300 whitespace-pre-line break-words leading-snug">
                             {getReadableSpanishText(eq.effect, eq.effect)}
                           </p>
+                          <div className="mt-1 flex flex-wrap gap-1">
+                            {(eq.grantedPowers ?? []).map((pid) => (
+                              <span
+                                key={pid}
+                                className="px-1.5 py-0.5 rounded bg-sky-500/15 border border-sky-400/40 text-sky-200 text-[9px] font-bold"
+                              >
+                                ⚡ {PAC_BY_ID[pid]?.name_es.split(' (')[0] ?? pid}
+                              </span>
+                            ))}
+                            {eq.modes && eq.modes.length > 0 && (
+                              <span className="px-1.5 py-0.5 rounded bg-indigo-500/20 border border-indigo-400/50 text-indigo-200 text-[9px] font-bold">
+                                🎡 {eq.modes.length} modos ({eq.modes.map((m) => m.name).join(' · ')})
+                              </span>
+                            )}
+                            {eq.beginningTrigger && (
+                              <span className="px-1.5 py-0.5 rounded bg-emerald-500/15 border border-emerald-400/40 text-emerald-200 text-[9px] font-bold">
+                                🌅 Inicio de turno
+                              </span>
+                            )}
+                            {eq.actionEffect && (
+                              <span className="px-1.5 py-0.5 rounded bg-purple-500/15 border border-purple-400/40 text-purple-200 text-[9px] font-bold">
+                                🎯 Acción {eq.actionEffect.kind}
+                              </span>
+                            )}
+                            {eq.onHitEffect && (
+                              <span className="px-1.5 py-0.5 rounded bg-rose-500/15 border border-rose-400/40 text-rose-200 text-[9px] font-bold">
+                                💥 Efecto al impactar
+                              </span>
+                            )}
+                          </div>
                         </div>
                       </div>
 
@@ -1156,7 +1215,7 @@ export function TeamBuilder({ units }: TeamBuilderProps) {
                     type="text"
                     value={pickerQuery}
                     onChange={(e) => setPickerQuery(e.target.value)}
-                    placeholder="Buscar equipamiento real (ej. Batarang, Trick Arrow, Sword, Ring)..."
+                    placeholder="Buscar en TODAS las expansiones (ej. Utility Belt, Batarang, Ring, Sword)..."
                     className="w-full pl-9 pr-9 py-2 rounded-xl bg-surface-950 border border-surface-700 text-xs text-white focus:outline-none focus:border-amber-400"
                   />
                   {loadingEquipment && (
@@ -1230,13 +1289,21 @@ export function TeamBuilder({ units }: TeamBuilderProps) {
                       type="button"
                       disabled={!customEqName.trim()}
                       onClick={() => {
+                        const explicitMods =
+                          customEqSlot === 'none' ? {} : { [customEqSlot]: customEqDelta };
+                        const parsed = parseEquipmentFromCustomText(
+                          customEqName.trim(),
+                          customEqEffect.trim(),
+                          explicitMods
+                        );
                         addEquipmentToTeam(activeTeam.id, {
                           name: customEqName.trim(),
                           points: customEqFree ? 0 : customEqPts,
                           freeCost: customEqFree,
-                          effect: customEqEffect.trim() || 'Equipamiento de equipo',
-                          modifiers:
-                            customEqSlot === 'none' ? {} : { [customEqSlot]: customEqDelta },
+                          effect: parsed.effect,
+                          modifiers: parsed.modifiers,
+                          grantedPowers: parsed.grantedPowers,
+                          minRange: parsed.minRange,
                         });
                         setCustomEqName('');
                         setCustomEqEffect('');
@@ -1270,7 +1337,12 @@ export function TeamBuilder({ units }: TeamBuilderProps) {
                               size="sm"
                             />
                             <div className="min-w-0">
-                              <p className="font-bold text-xs text-white truncate">{eq.name}</p>
+                              <div className="flex items-center gap-1.5 min-w-0">
+                                <p className="font-bold text-xs text-white truncate">{eq.name}</p>
+                                <span className="px-1.5 py-0.5 rounded bg-amber-500/20 border border-amber-400/40 text-amber-200 text-[9px] font-mono font-black uppercase shrink-0">
+                                  {eq.expansion_code}
+                                </span>
+                              </div>
                               <p className="text-[10px] text-slate-400 truncate">
                                 {eq.unit_code} · {eq.expansion_name}
                               </p>
@@ -1280,19 +1352,21 @@ export function TeamBuilder({ units }: TeamBuilderProps) {
                             {pts > 0 && (
                               <button
                                 type="button"
+                                disabled={addingEquipmentId === eq.id}
                                 onClick={() => handleAddOfficialEquipment(eq, false)}
-                                className="px-2 py-1 rounded-lg bg-amber-500/20 hover:bg-amber-500 text-amber-200 hover:text-slate-950 border border-amber-400/50 text-[11px] font-mono font-bold"
+                                className="px-2 py-1 rounded-lg bg-amber-500/20 hover:bg-amber-500 disabled:opacity-50 text-amber-200 hover:text-slate-950 border border-amber-400/50 text-[11px] font-mono font-bold"
                               >
-                                +{pts} pts
+                                {addingEquipmentId === eq.id ? '...' : `+${pts} pts`}
                               </button>
                             )}
                             <button
                               type="button"
+                              disabled={addingEquipmentId === eq.id}
                               onClick={() => handleAddOfficialEquipment(eq, true)}
-                              className="px-2 py-1 rounded-lg bg-emerald-500/20 hover:bg-emerald-500 text-emerald-200 hover:text-slate-950 border border-emerald-400/50 text-[11px] font-bold"
+                              className="px-2 py-1 rounded-lg bg-emerald-500/20 hover:bg-emerald-500 disabled:opacity-50 text-emerald-200 hover:text-slate-950 border border-emerald-400/50 text-[11px] font-bold"
                               title="Agregar sin consumir puntos de equipo (0 pts)"
                             >
-                              +Gratis (0)
+                              {addingEquipmentId === eq.id ? '...' : '+Gratis (0)'}
                             </button>
                           </div>
                         </div>

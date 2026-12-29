@@ -24,19 +24,11 @@ interface CacheEntry<T> {
 const setsCache: { entry: CacheEntry<Expansion[]> | null } = { entry: null };
 const setUnitsCache = new Map<string, CacheEntry<Unit[]>>();
 const setRawListCache = new Map<string, CacheEntry<{ name: string; items: HcUnitsListItem[] }>>();
-const equipmentCatalogCache: { entry: CacheEntry<Unit[]> | null } = { entry: null };
+const equipmentCatalogCache: { entry: CacheEntry<Unit[]> | null; inflight: Promise<Unit[]> | null } =
+  { entry: null, inflight: null };
 const unitDetailCache = new Map<string, CacheEntry<Unit>>();
-const EQUIPMENT_SET_IDS = [
-  'ffgc',
-  'mot',
-  'spv',
-  'av60',
-  'xm97',
-  'smba',
-  'svc',
-  'm25a',
-  've',
-];
+const EQUIPABLE_TYPES = new Set(['equipment', 'object', 'special_object', 'relic']);
+const GLOBAL_EQUIPMENT_PATH = path.join(process.cwd(), 'data', 'global-equipment-index.json');
 const globalIndexCache: { entry: CacheEntry<Unit[]> | null; inflight: Promise<Unit[]> | null } = {
   entry: null,
   inflight: null,
@@ -113,41 +105,98 @@ export async function fetchHcUnitsBySet(setId: string): Promise<Unit[] | null> {
   return units;
 }
 
-export async function fetchHcEquipmentCatalog(q?: string, setId?: string): Promise<Unit[]> {
+export async function fetchAllHcEquipmentIndex(forceRefresh = false): Promise<Unit[]> {
   const now = Date.now();
+  if (!forceRefresh && equipmentCatalogCache.entry && equipmentCatalogCache.entry.expiresAt > now) {
+    return equipmentCatalogCache.entry.value;
+  }
+
+  if (!forceRefresh) {
+    try {
+      if (fs.existsSync(GLOBAL_EQUIPMENT_PATH)) {
+        const stat = fs.statSync(GLOBAL_EQUIPMENT_PATH);
+        if (now - stat.mtimeMs < GLOBAL_INDEX_TTL_MS) {
+          const parsed: Unit[] = JSON.parse(fs.readFileSync(GLOBAL_EQUIPMENT_PATH, 'utf-8'));
+          if (Array.isArray(parsed) && parsed.length > 0) {
+            equipmentCatalogCache.entry = { value: parsed, expiresAt: now + GLOBAL_INDEX_TTL_MS };
+            return parsed;
+          }
+        }
+      }
+    } catch {
+      // ignore corrupt cache file and rebuild
+    }
+  }
+
+  if (equipmentCatalogCache.inflight) return equipmentCatalogCache.inflight;
+
+  equipmentCatalogCache.inflight = (async () => {
+    try {
+      const expansions = await fetchHcUnitsExpansions();
+      if (!expansions || expansions.length === 0) return [];
+
+      const all: Unit[] = [];
+      const BATCH_SIZE = 32;
+      for (let i = 0; i < expansions.length; i += BATCH_SIZE) {
+        const batch = expansions.slice(i, i + BATCH_SIZE);
+        const results = await Promise.all(
+          batch.map(async (exp) => {
+            const raw = await fetchRawSetList(exp.id);
+            if (!raw) return [] as Unit[];
+            return raw.items
+              .filter((item) => item.type && EQUIPABLE_TYPES.has(item.type.toLowerCase()))
+              .map((item) => normalizeHcListItem(item, raw.name));
+          })
+        );
+        for (const list of results) all.push(...list);
+      }
+
+      if (all.length > 0) {
+        equipmentCatalogCache.entry = { value: all, expiresAt: Date.now() + GLOBAL_INDEX_TTL_MS };
+        try {
+          fs.mkdirSync(path.dirname(GLOBAL_EQUIPMENT_PATH), { recursive: true });
+          fs.writeFileSync(GLOBAL_EQUIPMENT_PATH, JSON.stringify(all), 'utf-8');
+        } catch {
+          // ignore read-only fs
+        }
+      }
+      return all;
+    } finally {
+      equipmentCatalogCache.inflight = null;
+    }
+  })();
+
+  return equipmentCatalogCache.inflight;
+}
+
+export async function fetchHcEquipmentCatalog(q?: string, setId?: string): Promise<Unit[]> {
   let all: Unit[];
 
   if (setId && setId !== 'all') {
     const raw = await fetchRawSetList(setId);
     all = (raw?.items ?? [])
-      .filter((u) => u.type === 'equipment')
+      .filter((u) => u.type && EQUIPABLE_TYPES.has(u.type.toLowerCase()))
       .map((item) => normalizeHcListItem(item, raw?.name ?? setId.toUpperCase()));
-  } else if (equipmentCatalogCache.entry && equipmentCatalogCache.entry.expiresAt > now) {
-    all = equipmentCatalogCache.entry.value;
   } else {
-    const results = await Promise.all(EQUIPMENT_SET_IDS.map((id) => fetchRawSetList(id)));
-    all = [];
-    for (const raw of results) {
-      if (!raw) continue;
-      for (const item of raw.items) {
-        if (item.type === 'equipment') {
-          all.push(normalizeHcListItem(item, raw.name));
-        }
-      }
-    }
-    if (all.length > 0) {
-      equipmentCatalogCache.entry = { value: all, expiresAt: now + CACHE_TTL_MS };
-    }
+    all = await fetchAllHcEquipmentIndex();
   }
 
   const query = (q ?? '').trim().toLowerCase();
   if (!query) return all;
-  return all.filter(
-    (eq) =>
-      eq.name.toLowerCase().includes(query) ||
-      eq.unit_code.toLowerCase().includes(query) ||
-      eq.expansion_name.toLowerCase().includes(query)
-  );
+  return all
+    .filter(
+      (eq) =>
+        eq.name.toLowerCase().includes(query) ||
+        eq.unit_code.toLowerCase().includes(query) ||
+        eq.expansion_id.toLowerCase().includes(query) ||
+        eq.expansion_name.toLowerCase().includes(query)
+    )
+    .sort((a, b) => {
+      const aExact = a.name.toLowerCase() === query ? 0 : a.name.toLowerCase().startsWith(query) ? 1 : 2;
+      const bExact = b.name.toLowerCase() === query ? 0 : b.name.toLowerCase().startsWith(query) ? 1 : 2;
+      if (aExact !== bExact) return aExact - bExact;
+      return a.name.localeCompare(b.name);
+    });
 }
 
 export async function fetchHcUnitDetail(unitId: string): Promise<Unit | null> {

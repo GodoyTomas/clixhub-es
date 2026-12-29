@@ -22,6 +22,11 @@ import {
 } from '../src/lib/match-rules';
 import { detectSpecialMechanics } from '../src/lib/special-mechanics';
 import {
+  getActiveEquipmentBonuses,
+  parseEquipmentFromCustomText,
+  parseEquipmentFromUnit,
+} from '../src/lib/equipment-effects';
+import {
   getBreakAwaySizeBonus,
   getSizeCombatNote,
   getUnitSizeProfile,
@@ -841,4 +846,260 @@ test('Reglas de Tamaño: Colosales, Gigantes y Diminutos (Great Size, Giant Reac
   // Nota de LoF Great Size mutua al atacar a un Colosal
   const lofNote = getSizeCombatNote(baseUnit, colossal, 'range');
   assert.match(lofNote ?? '', /Great Size/i);
+});
+
+test('Equipamiento oficial (Utility Belt BTU 6 modos, Utility Belt FFGC, Lantern Ring) otorga poderes, rango mínimo, triggers y reductores', () => {
+  const baseUnit = SEED_UNITS[0];
+  const meleeHero = {
+    ...baseUnit,
+    id: 'test-melee',
+    name: 'Batman Melee',
+    range: 0,
+    dial: [
+      {
+        click: 1,
+        speed: { value: 8, color: 'none' as const },
+        attack: { value: 11, color: 'none' as const },
+        defense: { value: 17, color: 'none' as const },
+        damage: { value: 3, color: 'none' as const },
+      },
+    ],
+    traits: [],
+    special_powers: [],
+  };
+
+  // 1. Utility Belt (BTU - Batman Team-Up) with 6-mode wheel
+  const utilityBeltBtu = {
+    ...baseUnit,
+    id: 'btus001',
+    unit_code: 'BTU #s001',
+    expansion_code: 'BTU',
+    expansion_name: 'Batman Team-Up',
+    name: 'Utility Belt',
+    point_values: [10],
+    traits: [
+      {
+        id: 'ef',
+        name_en: 'EFFECT',
+        description_en:
+          'When this character is equipped with the Utility Belt, choose a section and place the arrow indicator pointing to it. FREE: Roll a d6. Turn the Utility Belt clockwise a number of times equal to the result.',
+      },
+      {
+        id: 'm1',
+        name_en: 'SMOKE GRENADES',
+        description_en: 'This character can use Smoke Cloud.',
+        powers: ['smoke_cloud'],
+      },
+      {
+        id: 'm2',
+        name_en: 'HANDCUFFS',
+        description_en: 'This character can use Incapacitate and Plasticity.',
+        powers: ['incapacitate', 'plasticity'],
+      },
+      {
+        id: 'm3',
+        name_en: 'GRAPNEL GUN',
+        description_en: 'This character can use Force Blast and Leap/Climb.',
+        powers: ['force_blast', 'leap_climb'],
+      },
+      {
+        id: 'm4',
+        name_en: 'BATARANGS',
+        description_en: 'Minimum range value of 4. This character can use Ranged Combat Expert.',
+        powers: ['ranged_combat_expert'],
+      },
+      {
+        id: 'm5',
+        name_en: 'DISGUISE KIT',
+        description_en: 'This character can use Shape Change and [im:characters].',
+        powers: ['shape_change'],
+      },
+      {
+        id: 'm6',
+        name_en: 'FIRST AID KIT',
+        description_en: 'This character can use Regeneration and Support.',
+        powers: ['regeneration', 'support'],
+      },
+    ],
+  };
+
+  const parsedBtu = parseEquipmentFromUnit(utilityBeltBtu);
+  assert.equal(parsedBtu.hasWheelRoll, true);
+  assert.equal(parsedBtu.modes?.length, 6);
+  assert.equal(parsedBtu.grantedPowers.length, 0); // powers come from activeModeId only!
+
+  const batarangsMode = parsedBtu.modes!.find((m) => /batarang/i.test(m.name))!;
+  const disguiseMode = parsedBtu.modes!.find((m) => /disguise/i.test(m.name))!;
+  assert.ok(batarangsMode);
+  assert.equal(batarangsMode.minRange, 4);
+  assert.ok(batarangsMode.grantedPowers.includes('ranged_combat_expert'));
+
+  // Equip with Smoke Grenades (default mode 0) -> grants smoke_cloud, range remains 0
+  const smokeState: MatchUnitState = {
+    instanceId: 'bat-eq-1',
+    unitId: meleeHero.id,
+    name: meleeHero.name,
+    points: 75,
+    startingClick: 1,
+    currentClick: 1,
+    actionTokens: 0,
+    isKO: false,
+    equippedItems: [
+      {
+        id: 'eq-btu',
+        unitId: 'btus001',
+        name: 'Utility Belt [BTU]',
+        effect: parsedBtu.effect,
+        modifiers: parsedBtu.modifiers,
+        grantedPowers: parsedBtu.grantedPowers,
+        modes: parsedBtu.modes,
+        activeModeId: parsedBtu.modes![0].id,
+        hasWheelRoll: parsedBtu.hasWheelRoll,
+      },
+    ],
+  };
+  const smokeActions = getAvailableUnitActions(meleeHero, smokeState, {
+    phase: 'actions',
+    turnNumber: 3,
+    actionsUsed: 0,
+    actionLimit: 3,
+    hasLivingEnemies: true,
+    hasTargetableEnemies: true,
+  });
+  assert.equal(smokeActions.find((a) => a.id === 'smoke_cloud')?.canExecute, true);
+  assert.equal(smokeActions.find((a) => a.id === 'eq-wheel:eq-btu')?.canExecute, true);
+  assert.equal(smokeActions.find((a) => a.id === 'range_attack')?.canExecute, false);
+
+  // Switch active mode to Batarangs -> Range becomes 4 and Range Attack + RCE unlocks!
+  const batarangState: MatchUnitState = {
+    ...smokeState,
+    equippedItems: [{ ...smokeState.equippedItems![0], activeModeId: batarangsMode.id }],
+  };
+  const batarangStats = getEffectiveCombatStats(meleeHero, batarangState);
+  assert.equal(batarangStats.range, 4);
+  const batarangActions = getAvailableUnitActions(meleeHero, batarangState, {
+    phase: 'actions',
+    turnNumber: 3,
+    actionsUsed: 0,
+    actionLimit: 3,
+    hasLivingEnemies: true,
+    hasTargetableEnemies: true,
+  });
+  const rangeAct = batarangActions.find((a) => a.id === 'range_attack');
+  assert.equal(rangeAct?.canExecute, true);
+  assert.match(rangeAct?.label ?? '', /RCE/);
+
+  // Switch active mode to Disguise Kit -> Shape Change + Move through characters (auto Break Away)
+  const disguiseBonuses = getActiveEquipmentBonuses([
+    { ...smokeState.equippedItems![0], activeModeId: disguiseMode.id },
+  ]);
+  assert.ok(disguiseBonuses.grantedPowerIds.includes('shape_change'));
+  assert.equal(disguiseBonuses.hasMoveThroughCharacters, true);
+
+  // 2. Utility Belt (FFGC - Fight for Gotham City) -> Beginning of turn trigger
+  const utilityBeltFfgc = {
+    ...baseUnit,
+    id: 'ffgc531',
+    unit_code: 'FFGC #531',
+    expansion_code: 'FFGC',
+    expansion_name: 'Fight for Gotham City',
+    name: 'Utility Belt',
+    point_values: [10],
+    traits: [
+      {
+        id: 'ef',
+        name_en: 'EFFECT',
+        description_en:
+          'When you assign this equipment during force construction, you may add a Utility Belt One-Shot to your Sideline. // At the beginning of your turn, you may turn a face-down Utility Belt One-Shot face-up.',
+      },
+    ],
+  };
+  const parsedFfgc = parseEquipmentFromUnit(utilityBeltFfgc);
+  assert.ok(parsedFfgc.beginningTrigger);
+  const ffgcState: MatchUnitState = {
+    ...smokeState,
+    equippedItems: [
+      {
+        id: 'eq-ffgc',
+        unitId: 'ffgc531',
+        name: 'Utility Belt [FFGC]',
+        effect: parsedFfgc.effect,
+        beginningTrigger: parsedFfgc.beginningTrigger,
+      },
+    ],
+  };
+  const ffgcPhase1 = getAvailableUnitActions(meleeHero, ffgcState, {
+    phase: 'beginning',
+    turnNumber: 2,
+  });
+  const ffgcPhase2 = getAvailableUnitActions(meleeHero, ffgcState, {
+    phase: 'actions',
+    turnNumber: 2,
+  });
+  assert.equal(ffgcPhase1.find((a) => a.id === 'eq-beg:eq-ffgc')?.canExecute, true);
+  assert.equal(ffgcPhase2.find((a) => a.id === 'eq-beg:eq-ffgc')?.canExecute, false);
+
+  // 3. Green Lantern Ring (BTU) -> Willpower +1 boost + POWER construct action
+  const glRing = {
+    ...baseUnit,
+    id: 'btus002',
+    name: 'Green Lantern Ring',
+    traits: [
+      {
+        id: 'ef',
+        name_en: 'EFFECT',
+        description_en:
+          'This character can use Willpower. If this character can already use Willpower, increase the result by +1. // POWER: Generate a Green Construct bystander.',
+        powers: ['willpower'],
+      },
+    ],
+  };
+  const parsedRing = parseEquipmentFromUnit(glRing);
+  assert.ok(parsedRing.grantedPowers.includes('willpower'));
+  assert.equal(parsedRing.actionEffect?.kind, 'POWER');
+  const ringBonuses = getActiveEquipmentBonuses([
+    {
+      id: 'eq-gl',
+      name: 'Green Lantern Ring',
+      effect: parsedRing.effect,
+      grantedPowers: parsedRing.grantedPowers,
+      actionEffect: parsedRing.actionEffect,
+    },
+  ]);
+  assert.equal(ringBonuses.hasWillpowerBoost, true);
+
+  // 4. Custom equipment granting Invulnerability + Combat Reflexes applies directly in defense & reducers!
+  const customArmor = parseEquipmentFromCustomText(
+    'Armadura Bat',
+    'Otorga Invulnerability y Combat Reflexes, +1 Defensa'
+  );
+  assert.ok(customArmor.grantedPowers.includes('invulnerability'));
+  assert.ok(customArmor.grantedPowers.includes('combat_reflexes'));
+  assert.equal(customArmor.modifiers.defense, 1);
+
+  const armoredState: MatchUnitState = {
+    ...smokeState,
+    equippedItems: [
+      {
+        id: 'eq-arm',
+        name: 'Armadura Bat',
+        effect: customArmor.effect,
+        modifiers: customArmor.modifiers,
+        grantedPowers: customArmor.grantedPowers,
+      },
+    ],
+  };
+  // Base 17 + 1 mod + 2 Combat Reflexes (close) = 20
+  const defRes = calculateDefenderEffectiveDefense(meleeHero, armoredState, 'close');
+  assert.equal(defRes.defense, 20);
+  // Invulnerability from equipment reduces 3 normal damage by 2 -> 1
+  const redRes = calculateDamageAfterReducers(
+    3,
+    false,
+    meleeHero.dial[0],
+    [],
+    false,
+    customArmor.grantedPowers
+  );
+  assert.equal(redRes.finalDamage, 1);
 });
