@@ -25,6 +25,7 @@ import {
   clientSearchGlobalUnits,
 } from '@/lib/catalog-client';
 import { buildFigureFallbackDataUri } from '@/lib/hcunits-normalize';
+import { getUnitSizeProfile } from '@/lib/size-rules';
 import {
   Expansion,
   FormatLegality,
@@ -840,12 +841,19 @@ export function UnitExplorer({ initialUnits, expansions, syncStatus }: UnitExplo
                           )}
                         </div>
                         {unit.dial_length && (unit.powers_summary?.length ?? 0) > 0 && (
-                          <p className="text-[10px] text-slate-400 font-mono">
-                            {unit.dial_length} clics
-                            {unit.combat_symbols.speed === 'wing' ? ' · Vuelo' : ''}
-                            {unit.combat_symbols.attack === 'sharpshooter'
-                              ? ' · Francotirador'
-                              : ''}
+                          <p className="text-[10px] text-slate-400 font-mono flex flex-wrap items-center gap-1.5">
+                            <span>
+                              {unit.dial_length} clics
+                              {unit.combat_symbols.speed === 'wing' ? ' · Vuelo' : ''}
+                              {unit.combat_symbols.attack === 'sharpshooter'
+                                ? ' · Francotirador'
+                                : ''}
+                            </span>
+                            {getUnitSizeProfile(unit).shortBadge && (
+                              <span className="px-1.5 py-0.5 rounded bg-purple-500/20 border border-purple-400/40 text-purple-200 font-sans font-black text-[9px]">
+                                {getUnitSizeProfile(unit).shortBadge}
+                              </span>
+                            )}
                           </p>
                         )}
                       </div>

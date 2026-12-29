@@ -21,6 +21,11 @@ import {
   rollMultiDice,
 } from '../src/lib/match-rules';
 import { detectSpecialMechanics } from '../src/lib/special-mechanics';
+import {
+  getBreakAwaySizeBonus,
+  getSizeCombatNote,
+  getUnitSizeProfile,
+} from '../src/lib/size-rules';
 import { normalizeHcListItem } from '../src/lib/hcunits-normalize';
 import { SEED_UNITS } from '../src/data/seed-units';
 import { decodeSharedTeam, encodeSharedTeam } from '../src/lib/team-share';
@@ -721,4 +726,119 @@ test('Regla 14.1 (First Turn Immunity), 1 acción no-FREE por figura, Poison tra
   assert.equal(onP1.expiredCount, 2);
   assert.equal(onP1.units[0].modifiers?.attack, 0);
   assert.deepEqual(onP1.units[0].outwittedSlots, []);
+});
+
+test('Reglas de Tamaño: Colosales, Gigantes y Diminutos (Great Size, Giant Reach, Willpower 3-6, Tiny +1 Def, Colossal Stamina)', () => {
+  const baseUnit = SEED_UNITS[0];
+
+  const colossal = {
+    ...baseUnit,
+    id: 'spv201',
+    name: 'Spider-Rex',
+    base_size: 'colossal' as const,
+    combat_symbols: { ...baseUnit.combat_symbols, damage: 'colossal' as const },
+    traits: [
+      {
+        id: 't-ret',
+        name_en: 'COLOSSAL RETALIATION',
+        description_en: 'FREE: If no other Colossal Retaliation power has been activated this turn...',
+      },
+    ],
+  };
+
+  const giant = {
+    ...baseUnit,
+    id: 'spv058',
+    name: 'Sandman',
+    combat_symbols: { ...baseUnit.combat_symbols, damage: 'giant' as const },
+  };
+
+  const tiny = {
+    ...baseUnit,
+    id: 'av60008',
+    name: 'Ant-Man',
+    combat_symbols: { ...baseUnit.combat_symbols, damage: 'tiny' as const },
+  };
+
+  const colProf = getUnitSizeProfile(colossal);
+  assert.equal(colProf.size, 'colossal');
+  assert.equal(colProf.hasGreatSize, true);
+  assert.equal(colProf.giantReach, 3);
+  assert.equal(colProf.willpowerThreshold, 3);
+  assert.equal(colProf.hasColossalRetaliation, true);
+
+  const giantProf = getUnitSizeProfile(giant);
+  assert.equal(giantProf.size, 'giant');
+  assert.equal(giantProf.giantReach, 2);
+  assert.equal(giantProf.willpowerThreshold, 3);
+
+  const tinyProf = getUnitSizeProfile(tiny);
+  assert.equal(tinyProf.size, 'tiny');
+  assert.equal(tinyProf.rangeDefenseBonus, 1);
+
+  // Tiny recibe +1 Defensa contra ataques a distancia, pero NO cuerpo a cuerpo
+  const tinyState: MatchUnitState = {
+    instanceId: 'tiny-1',
+    unitId: tiny.id,
+    name: tiny.name,
+    points: 40,
+    startingClick: 1,
+    currentClick: 1,
+    actionTokens: 0,
+    isKO: false,
+  };
+  const baseDef = Number(tiny.dial[0].defense.value ?? 17);
+  assert.equal(calculateDefenderEffectiveDefense(tiny, tinyState, 'range').defense, baseDef + 1);
+  assert.equal(calculateDefenderEffectiveDefense(tiny, tinyState, 'close').defense, baseDef);
+
+  // Break Away por tamaño: Colosal vs Estándar es automático; Gigante vs Estándar suma +1
+  assert.equal(getBreakAwaySizeBonus(colossal, [baseUnit]).auto, true);
+  assert.equal(getBreakAwaySizeBonus(giant, [baseUnit]).bonus, 1);
+
+  // Great Size otorga Willpower (3-6) en Fase 1 y Colossal Stamina habilita acción con 2 fichas
+  const colState2T: MatchUnitState = {
+    instanceId: 'col-1',
+    unitId: colossal.id,
+    name: colossal.name,
+    points: 275,
+    startingClick: 1,
+    currentClick: 1,
+    actionTokens: 2,
+    isKO: false,
+  };
+  const colPhase1 = getAvailableUnitActions(colossal, colState2T, { phase: 'beginning', turnNumber: 3 });
+  const wp = colPhase1.find((a) => a.id === 'willpower');
+  assert.ok(wp && wp.canExecute);
+  assert.match(wp.label, /3-6/);
+
+  // Con 2 fichas y sin Colossal Stamina activa -> MOVE bloqueado; con colossalStaminaActive -> MOVE habilitado
+  const colBlocked = getAvailableUnitActions(colossal, colState2T, {
+    phase: 'actions',
+    turnNumber: 3,
+    actionsUsed: 0,
+    actionLimit: 3,
+    hasLivingEnemies: true,
+    hasTargetableEnemies: true,
+  });
+  assert.equal(colBlocked.find((a) => a.id === 'move')?.canExecute, false);
+  assert.equal(colBlocked.find((a) => a.id === 'colossal_retaliation')?.canExecute, true);
+
+  const colUnlocked = getAvailableUnitActions(
+    colossal,
+    { ...colState2T, colossalStaminaActive: true },
+    {
+      phase: 'actions',
+      turnNumber: 3,
+      actionsUsed: 0,
+      actionLimit: 3,
+      hasLivingEnemies: true,
+      hasTargetableEnemies: true,
+    }
+  );
+  assert.equal(colUnlocked.find((a) => a.id === 'move')?.canExecute, true);
+  assert.match(colUnlocked.find((a) => a.id === 'close_attack')?.label ?? '', /Giant Reach 3/);
+
+  // Nota de LoF Great Size mutua al atacar a un Colosal
+  const lofNote = getSizeCombatNote(baseUnit, colossal, 'range');
+  assert.match(lofNote ?? '', /Great Size/i);
 });

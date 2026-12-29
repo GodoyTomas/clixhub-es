@@ -261,6 +261,7 @@ export interface MatchUnitState {
   actedThisTurn?: boolean;
   movedThisTurn?: boolean;
   leftStartingArea?: boolean;
+  colossalStaminaActive?: boolean;
   usedFreePowersThisTurn?: string[];
   isKO: boolean;
   isGenerated?: boolean;

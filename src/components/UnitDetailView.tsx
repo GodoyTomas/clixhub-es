@@ -18,6 +18,7 @@ import {
 } from 'lucide-react';
 import { TEAM_ABILITIES } from '@/data/rules-data';
 import { useApp } from '@/context/AppContext';
+import { getUnitSizeProfile } from '@/lib/size-rules';
 import { getReadableSpanishText, translateHeroClixOffline, translateImprovedCode } from '@/lib/translator';
 import { Unit } from '@/types/heroclix';
 import { FigurePhoto } from './FigurePhoto';
@@ -112,6 +113,7 @@ export function UnitDetailView({ unit }: UnitDetailViewProps) {
   const resolvedTeamAbilities = unit.team_abilities
     .map((id) => TEAM_ABILITIES.find((ta) => ta.id === id))
     .filter(Boolean);
+  const sizeProfile = getUnitSizeProfile(unit);
 
   return (
     <div className="space-y-6">
@@ -159,7 +161,14 @@ export function UnitDetailView({ unit }: UnitDetailViewProps) {
               </span>
             </div>
 
-            <p className="text-xs text-slate-400">{unit.expansion_name}</p>
+            <p className="text-xs text-slate-400 flex flex-wrap items-center gap-2">
+              <span>{unit.expansion_name}</span>
+              {sizeProfile.shortBadge && (
+                <span className="px-2 py-0.5 rounded-md bg-purple-500/20 border border-purple-400/50 text-purple-200 font-black text-[10px]">
+                  {sizeProfile.shortBadge}
+                </span>
+              )}
+            </p>
 
             {/* Quick Collection / Favorite / Compare Actions */}
             <div className="grid grid-cols-3 gap-1.5">
@@ -282,9 +291,23 @@ export function UnitDetailView({ unit }: UnitDetailViewProps) {
           </div>
         </div>
 
-        {/* Right column: Interactive Dial + Traits + Special Powers + Team Abilities */}
+        {/* Right column: Interactive Dial + Size Rules + Traits + Special Powers + Team Abilities */}
         <div className="lg:col-span-8 space-y-5">
           <InteractiveDial unit={unit} />
+
+          {/* Giant / Colossal / Tiny Size Rules Box */}
+          {sizeProfile.size !== 'standard' && (
+            <section className="bg-surface-900 border border-amber-500/45 rounded-2xl p-4 space-y-2">
+              <h2 className="text-sm font-black uppercase tracking-wider text-amber-300">
+                {sizeProfile.shortBadge} · Reglas Especiales de Tamaño ({sizeProfile.labelEs})
+              </h2>
+              <ul className="space-y-1.5 text-xs sm:text-sm text-slate-200 leading-relaxed">
+                {sizeProfile.rulesSummaryEs.map((line, i) => (
+                  <li key={i}>{line}</li>
+                ))}
+              </ul>
+            </section>
+          )}
 
           {/* Improved Movement / Targeting */}
           {unit.improved_abilities && unit.improved_abilities.length > 0 && (

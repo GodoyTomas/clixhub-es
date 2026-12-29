@@ -45,6 +45,8 @@ Aplicación multiplataforma (**APK Android independiente con Capacitor** + **PWA
   - **Generadores de Personajes y Bystanders (`0 PV`)**: detecta automáticamente *Sgt. Rock* → *Easy Company Soldier* en Clic #5 (`POWER` + soldado extra gastando 2 *Formidable Resolve*), *Morlun* → *Bora & Brix / Daemos / Solus* (`MAX 1`, `1 vez por turno`, herencia de keywords 2026) y permite crear bystanders personalizados.
   - **Herencia al KO (*Inherited Technique* de *Fight for Gotham City*)**: modal automático al caer KO para transferir el poder `Technique` a un aliado sobreviviente elegible.
   - **Contadores Especiales**: tracking automático y manual de *Formidable Resolve* (con botón para evitar el 1er KO de Sgt. Rock o gastar `+1` a todos los stats), *Slash*, *Rally* o contadores personalizados.
+  - **Reglas de Tamaño (Gigantes, Colosales y Diminutos)**: detección automática de `Great Size` (línea de visión mutua sobre terreno y figuras más chicas, `Willpower 3–6` en Fase 1, `Protected: Pulse Wave`), `Giant Reach 2/3` en cuerpo a cuerpo, `Break Away` bonificado/automático por tamaño, `Colossal Stamina` (Legacy/en carta: actuar con 2 fichas sufriendo 1 daño inevitable), `Colossal Retaliation` (`FREE`) y `+1 Defensa` a distancia para personajes `Tiny`.
+  - **Secuencia Oficial de Turno Automatizada**: **Inmunidad de Primer Turno (Regla 14.1)** en Turnos 1 y 2, límite de **1 acción no-FREE por figura por turno**, bloqueo de *Poison* tras moverse (Regla 27.2j), expiración automática de *Outwit*/*Perplex* al volver tu turno (Regla 20.3) y auto-salto de Fase 1 cuando no hay triggers pendientes.
 - **Herramientas de Mesa y Fin de Partida**:
   - **Lanzador de dados**: `2d6` HeroClix + poliédricos (`d6, d8, d10, d12, d20, d100`, sin `d4`) + **Moneda (`Cara/Cruz`)**.
   - **Reloj de ronda aislado** (`MatchTimer`) con alertas sonoras/vibración, **Pantalla Fija** (*Wake Lock*), **Registro Momento a Momento**, **Resumen Final de Partida** (automático por eliminación total o manual), **PAC Rápida** y **Juez IA** en modal con contexto en vivo.
@@ -61,7 +63,7 @@ Aplicación multiplataforma (**APK Android independiente con Capacitor** + **PWA
 - **Frontend / Mobile APK:** Next.js 14 (App Router + Static Export), Capacitor 6 Android (`CapacitorHttp`), React 18, TypeScript, Tailwind CSS
 - **IA (opcional):** Rotación multi-key Groq + Gemini con RAG local de reglas 2026–2027 y respaldo 100% offline
 - **Base de Datos (opcional):** Supabase (PostgreSQL + Storage) con carga diferida (sin dependencias activas si no se configura)
-- **Calidad y Automatización:** `tsx --test` (`18` tests unitarios), TypeScript strict, GitHub Actions CI (`ci.yml`), sincronización semanal (`sync.yml`) y compilación manual de APK Android (`build-apk.yml` vía `workflow_dispatch` en Node 22)
+- **Calidad y Automatización:** `tsx --test` (`20` tests unitarios), TypeScript strict, GitHub Actions CI (`ci.yml`), sincronización semanal (`sync.yml`) y compilación manual de APK Android (`build-apk.yml` vía `workflow_dispatch` en Node 22)
 
 ---
 
@@ -81,7 +83,7 @@ npm run dev
 ```bash
 npm run dev          # Servidor de desarrollo web
 npm run typecheck    # Validación TypeScript (tsc --noEmit)
-npm test             # 18 tests unitarios (PAC 2026, STOP, diales dispersos, fases, mecánicas especiales, traductor)
+npm test             # 20 tests unitarios (PAC 2026, Turno 1, Gigantes/Colosales/Tiny, mecánicas especiales, traductor)
 npm run build        # Compilación web de producción
 npm run apk          # Genera dist-apk/ClixHub-ES.apk listo para instalar en Android
 npm run sync:all     # Sincronización manual de reglas y catálogo

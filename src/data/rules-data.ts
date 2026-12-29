@@ -253,6 +253,36 @@ export const RULE_SECTIONS: RuleSection[] = [
     version: RULES_VERSION,
     updated_at: RULES_UPDATED_AT,
   },
+  {
+    id: 'combat-size-giant-colossal-tiny',
+    category: 'combat',
+    section_number: '2.4',
+    title_en: 'Giant, Colossal & Tiny Size Rules (Great Size, Giant Reach, Willpower 3-6, Colossal Stamina & Retaliation)',
+    title_es: 'Reglas de Tamaño: Gigantes, Colosales y Diminutos (Great Size, Giant Reach, Willpower 3–6 y Colossal Stamina)',
+    summary_es: 'Gigantes y Colosales tienen Great Size (línea de visión mutua sobre terreno y figuras más chicas, Willpower 3–6, Protected: Pulse Wave) y Giant Reach 2/3; Colossal Stamina es regla Legacy/en carta (actuar con 2 fichas recibiendo 1 daño inevitable); Diminutos ganan +1 Defensa a distancia.',
+    content_en:
+      '- Size Hierarchy: Tiny (0) < Standard (1) < Giant (2) < Colossal (3).\n- Great Size (Giant & Colossal): Lines of fire drawn TO or FROM a Giant or Colossal are NOT blocked by elevated terrain, outdoor blocking terrain, or smaller characters (hindering only applies if the target occupies hindering terrain). Grants Improved Movement over hindering/elevated/outdoor blocking, Protected: Pulse Wave, and built-in Willpower succeeding on 3–6 (1d6) at Beginning of Turn.\n- Giant Reach: Giant characters have Giant Reach: 2 and Colossal characters have Giant Reach: 3 — they can make close attacks up to 2 or 3 squares away ignoring Stealth and elevation differences.\n- Break Away by Size: +1 to Break Away against only smaller characters; AUTOMATIC Break Away (ignoring Plasticity) against characters 2+ sizes smaller (e.g. Colossal vs Standard/Tiny, Giant vs Tiny).\n- Colossal Stamina (Retired / Legacy Trait): Modern Colossal symbols replaced automatic Colossal Stamina with Great Size Willpower (3–6). On legacy figures with Colossal Stamina printed, the character can be given a costed action even with 2 action tokens (no 3rd token placed; after resolutions deal 1 unavoidable damage and do not clear tokens this turn).\n- Colossal Retaliation & Colossal Indifference: Low-point Colossal lines often grant a FREE Colossal Retaliation attack against an opponent that damaged a friendly character since your last turn, paired with Colossal Indifference preventing normal attacks on smaller figures.\n- Tiny Size: +1 Defense against range attacks and can be carried by any larger friendly character.',
+    content_es:
+      '• Jerarquía de Tamaño: Diminuto (Tiny) < Estándar < Gigante (Giant) < Colosal (Colossal).\n• Great Size (Gigantes y Colosales): Las líneas de visión HACIA o DESDE un Gigante o Colosal NO son bloqueadas por terreno elevado, terreno bloqueante exterior ni personajes más pequeños (el terreno difícil solo da +1 Def si el objetivo está parado adentro). Además tienen Protected: Pulse Wave y Willpower integrada al inicio de turno con éxito de 3–6 en 1d6.\n• Giant Reach (Alcance Cuerpo a Cuerpo): Gigantes tienen Giant Reach: 2 y Colosales tienen Giant Reach: 3 (atacan cuerpo a cuerpo hasta a 2 o 3 casillas, ignorando Stealth y diferencias de elevación).\n• Break Away por Tamaño: +1 a Break Away si todos los rivales adyacentes son 1 tamaño más chicos (Gigante vs Estándar); Break Away AUTOMÁTICO (incluso ignorando Plasticity) si son 2+ tamaños más chicos (Colosal vs Estándar/Tiny, Gigante vs Tiny).\n• Colossal Stamina (Regla Legacy / en carta): En reglas modernas 2021–2026 fue retirada del símbolo Colosal y reemplazada por la Willpower 3–6 de Great Size (que les permite sacarse fichas casi todos los turnos). Si la figura tiene el trait Colossal Stamina impreso (o en partidas Golden/casuales), puede ejecutar una acción con costo incluso teniendo 2 fichas: no recibe 3ra ficha, pero al resolver sufre 1 de daño inevitable y no limpia fichas ese turno.\n• Colossal Retaliation e Indifference: Muchos Colosales en su línea barata tienen un contraataque FREE (Colossal Retaliation) si un rival dañó a un aliado desde tu último turno, y Colossal Indifference que impide ataques normales a figuras más chicas.\n• Tamaño Diminuto (Tiny): +1 a la Defensa contra ataques a distancia y puede ser transportado (Carry) por cualquier aliado más grande.',
+    keywords: [
+      'colosal',
+      'colossal',
+      'gigante',
+      'giant',
+      'great size',
+      'giant reach',
+      'colossal stamina',
+      'colossal retaliation',
+      'colossal indifference',
+      'tiny',
+      'diminuto',
+      'tamaño',
+      'linea de vision',
+      'willpower 3-6',
+    ],
+    version: RULES_VERSION,
+    updated_at: RULES_UPDATED_AT,
+  },
 ];
 
 export const TEAM_ABILITIES: TeamAbility[] = [

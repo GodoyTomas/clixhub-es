@@ -52,6 +52,7 @@ import {
   KoInheritanceMechanic,
   SidelineSwapMechanic,
 } from '@/lib/special-mechanics';
+import { getSizeCombatNote, getUnitSizeProfile } from '@/lib/size-rules';
 import { getReadableSpanishText } from '@/lib/translator';
 import {
   applyClearingPhase,
@@ -585,9 +586,11 @@ export function MatchCompanion({ units }: MatchCompanionProps) {
   const willpowerUnits = activePlayer.units.filter((mu) => {
     if (mu.isKO || mu.actionTokens === 0) return false;
     const cat = unitMap.get(mu.unitId);
-    const click = cat?.dial.find((d) => d.click === mu.currentClick) ?? null;
+    if (!cat) return false;
+    const click = cat.dial.find((d) => d.click === mu.currentClick) ?? null;
     const activeP = getActivePowerIds(click, mu.outwittedSlots);
-    return activeP.defense === 'willpower';
+    const sizeProf = getUnitSizeProfile(cat);
+    return activeP.defense === 'willpower' || sizeProf.hasGreatSize;
   });
 
   const hasLeadershipActive = leadershipUnits.length > 0;
@@ -659,8 +662,9 @@ export function MatchCompanion({ units }: MatchCompanionProps) {
   const getMatchUnitCode = (mu: MatchUnitState): string =>
     mu.unitCode || unitMap.get(mu.unitId)?.unit_code || '';
 
-  // Detect special mechanics on selected unit + beginning-of-turn sideline swap units (e.g. Return of Bruce Wayne)
+  // Detect special mechanics & size profile on selected unit + beginning-of-turn sideline swap units
   const selectedMechanics = activeUnitCatalog ? detectSpecialMechanics(activeUnitCatalog) : null;
+  const selectedSizeProfile = activeUnitCatalog ? getUnitSizeProfile(activeUnitCatalog) : null;
   const beginningSwapUnits = activePlayer.units
     .filter((mu) => !mu.isKO)
     .map((mu) => {
@@ -1355,10 +1359,14 @@ export function MatchCompanion({ units }: MatchCompanionProps) {
     showToast(`Ficha retirada de ${ally.name}`);
   };
 
-  // Phase 1: Execute Willpower (rolls 1d6, on 5-6 removes 1 token from self)
+  // Phase 1: Execute Willpower (rolls 1d6; 3-6 for Great Size Giant/Colossal, 5-6 for standard!)
   const handleRunWillpower = (unitState: MatchUnitState) => {
+    const cat = unitMap.get(unitState.unitId);
+    const sizeProf = cat ? getUnitSizeProfile(cat) : null;
+    const threshold = sizeProf?.hasGreatSize ? 3 : 5;
+    const rangeLabel = threshold === 3 ? '3-6 · Great Size' : '5-6';
     const roll = rollDie(6);
-    const success = roll >= 5;
+    const success = roll >= threshold;
     updateUnitInAnyPlayer(
       unitState.instanceId,
       (u) => ({
@@ -1369,17 +1377,53 @@ export function MatchCompanion({ units }: MatchCompanionProps) {
       {
         log: {
           category: 'power',
-          message: `Fuerza de Voluntad (${unitState.name}): lanzó 1d6 → [${roll}]. ${
-            success ? '¡ÉXITO! Retiró 1 ficha de acción.' : 'Falló (necesitaba 5-6).'
+          message: `Fuerza de Voluntad (${unitState.name}${
+            threshold === 3 ? ' · Great Size' : ''
+          }): lanzó 1d6 → [${roll}]. ${
+            success
+              ? `¡ÉXITO (${rangeLabel})! Retiró 1 ficha de acción.`
+              : `Falló (necesitaba ${rangeLabel}).`
           }`,
         },
       }
     );
     showToast(
       success
-        ? `✨ ¡Willpower ${roll}! Se retiró 1 ficha de ${unitState.name}`
-        : `Willpower sacó ${roll} (sin efecto)`
+        ? `✨ ¡Willpower ${roll} (${rangeLabel})! Se retiró 1 ficha de ${unitState.name}`
+        : `Willpower sacó ${roll} (necesitaba ${rangeLabel})`
     );
+  };
+
+  // Legacy / Trait Colossal Stamina: take 1 unavoidable damage to unlock 1 costed action even with 2 tokens (won't clear this turn)
+  const handleActivateColossalStamina = (mu: MatchUnitState) => {
+    const cat = unitMap.get(mu.unitId);
+    if (!cat || mu.isKO || mu.actionTokens < 2 || mu.actedThisTurn) return;
+    const { nextClick, hitStopClick, isKO } = applyDamageWithStopRule(cat.dial, mu.currentClick, 1);
+    updateUnitInAnyPlayer(
+      mu.instanceId,
+      (u) => ({
+        ...u,
+        currentClick: nextClick,
+        isKO,
+        colossalStaminaActive: !isKO,
+      }),
+      {
+        log: {
+          category: isKO ? 'ko' : 'power',
+          message: isKO
+            ? `💀 Colossal Stamina (${mu.name}): el 1 de daño inevitable lo dejó KO.`
+            : `⚡ Colossal Stamina (${mu.name}): recibió 1 daño inevitable (→ Clic ${nextClick}${
+                hitStopClick ? ' · STOP' : ''
+              }) y habilitó 1 acción con costo teniendo 2 fichas (no limpiará fichas este turno).`,
+        },
+      }
+    );
+    if (isKO) {
+      triggerPostKoEffects(mu);
+      showToast(`💀 ${mu.name} quedó KO por el daño de Colossal Stamina`);
+    } else {
+      showToast(`⚡ Colossal Stamina lista: elegí la acción de ${mu.name} (1 daño inevitable aplicado)`);
+    }
   };
 
   // Manual token change with clean action tracking
@@ -1850,6 +1894,7 @@ export function MatchCompanion({ units }: MatchCompanionProps) {
           ...u,
           actionTokens: nextTokens,
           actedThisTurn: action.costsActionToken ? true : u.actedThisTurn,
+          colossalStaminaActive: action.costsActionToken ? false : u.colossalStaminaActive,
           movedThisTurn: isMovementAction ? true : u.movedThisTurn,
           leftStartingArea: isMovementAction ? true : u.leftStartingArea,
           usedFreePowersThisTurn: !action.costsActionToken
@@ -2160,23 +2205,31 @@ export function MatchCompanion({ units }: MatchCompanionProps) {
     }
     const rawDamage = baseRawDamage + (isCrit ? 1 : 0);
 
-    // Assign action token to attacker now (and mark movedThisTurn + leftStartingArea if Charge/Running Shot/Hypersonic)!
-    const nextTokens = Math.min(2, validSelectedUnit.actionTokens + 1) as 0 | 1 | 2;
+    // Assign action token to attacker (unless FREE like Colossal Retaliation!) and track move/starting area
+    const attackCostsToken = activeAction.costsActionToken;
+    const nextTokens = attackCostsToken
+      ? (Math.min(2, validSelectedUnit.actionTokens + 1) as 0 | 1 | 2)
+      : validSelectedUnit.actionTokens;
     const attackIncludedMove =
       activeAction.id === 'charge' ||
       activeAction.id === 'running_shot' ||
-      activeAction.id === 'hypersonic_speed';
+      activeAction.id === 'hypersonic_speed' ||
+      activeAction.id === 'colossal_retaliation';
     updateUnitInAnyPlayer(
       validSelectedUnit.instanceId,
       (u) => ({
         ...u,
         actionTokens: nextTokens,
-        actedThisTurn: true,
+        actedThisTurn: attackCostsToken ? true : u.actedThisTurn,
+        colossalStaminaActive: attackCostsToken ? false : u.colossalStaminaActive,
         movedThisTurn: attackIncludedMove ? true : u.movedThisTurn,
         leftStartingArea: attackIncludedMove ? true : u.leftStartingArea,
+        usedFreePowersThisTurn: !attackCostsToken
+          ? Array.from(new Set([...(u.usedFreePowersThisTurn ?? []), activeAction.id]))
+          : u.usedFreePowersThisTurn,
       }),
       {
-        actionsUsedDelta: 1,
+        actionsUsedDelta: attackCostsToken ? 1 : 0,
         log: {
           category: 'dice',
           message: `🎲 ${validSelectedUnit.name} (${activeAction.label}) → ${targetUnitState.name}: 2d6 [${d1},${d2}] + ${effectiveAtk} = ${totalAttack} vs Def ${defCalc.defense} → ${
@@ -2444,7 +2497,9 @@ export function MatchCompanion({ units }: MatchCompanionProps) {
       const click = cat.dial.find((d) => d.click === mu.currentClick) ?? null;
       const activeP = getActivePowerIds(click, mu.outwittedSlots);
       if (activeP.damage === 'leadership') return true;
-      if (activeP.defense === 'willpower' && mu.actionTokens > 0) return true;
+      if ((activeP.defense === 'willpower' || getUnitSizeProfile(cat).hasGreatSize) && mu.actionTokens > 0) {
+        return true;
+      }
       const swap = detectSpecialMechanics(cat).sidelineSwap;
       if (swap && swap.timing === 'beginning') return true;
       return false;
@@ -2974,6 +3029,8 @@ export function MatchCompanion({ units }: MatchCompanionProps) {
                   })}
                   {willpowerUnits.map((wu) => {
                     const used = wu.usedFreePowersThisTurn?.includes('willpower');
+                    const wuCat = unitMap.get(wu.unitId);
+                    const isGreatSizeWp = wuCat ? getUnitSizeProfile(wuCat).hasGreatSize : false;
                     return (
                       <div
                         key={`wp-${wu.instanceId}`}
@@ -2989,7 +3046,8 @@ export function MatchCompanion({ units }: MatchCompanionProps) {
                           <div className="min-w-0">
                             <p className="font-black text-xs text-white truncate">{wu.name}</p>
                             <p className="text-[11px] text-amber-300">
-                              ✨ Willpower ({wu.actionTokens} ficha/s · 5-6 limpia 1)
+                              ✨ Willpower{isGreatSizeWp ? ' · Great Size' : ''} ({wu.actionTokens} ficha/s ·{' '}
+                              {isGreatSizeWp ? '3-6' : '5-6'} limpia 1)
                             </p>
                           </div>
                         </div>
@@ -3400,6 +3458,11 @@ export function MatchCompanion({ units }: MatchCompanionProps) {
                                       STOP
                                     </span>
                                   )}
+                                  {cat && getUnitSizeProfile(cat).shortBadge && (
+                                    <span className="text-[9px] font-black px-1.5 py-0.5 rounded bg-purple-500/20 border border-purple-400/50 text-purple-200 shrink-0">
+                                      {getUnitSizeProfile(cat).shortBadge}
+                                    </span>
+                                  )}
                                 </p>
                                 <p className="text-[11px] text-slate-400 font-mono flex items-center gap-2">
                                   <span>
@@ -3752,6 +3815,25 @@ export function MatchCompanion({ units }: MatchCompanionProps) {
                       </div>
                     )}
 
+                  {(() => {
+                    const atkCat = unitMap.get(
+                      allUnitsFlat.find((u) => u.instanceId === pendingAttack.attackerId)?.unitId ?? ''
+                    );
+                    const defCat = unitMap.get(
+                      allUnitsFlat.find((u) => u.instanceId === pendingAttack.defenderId)?.unitId ?? ''
+                    );
+                    const sizeNote =
+                      atkCat && defCat
+                        ? getSizeCombatNote(atkCat, defCat, pendingAttack.attackKind)
+                        : null;
+                    if (!sizeNote) return null;
+                    return (
+                      <div className="px-2.5 py-1.5 rounded-lg bg-purple-500/15 border border-purple-400/40 text-purple-100 text-[11px] font-semibold">
+                        {sizeNote}
+                      </div>
+                    );
+                  })()}
+
                   {pendingAttack.hit && !pendingAttack.evaded && pendingAttack.hasKnockback && (
                     <div className="px-2.5 py-2 rounded-xl bg-indigo-500/15 border border-indigo-400/50 text-indigo-100 text-xs flex flex-wrap items-center justify-between gap-2">
                       <span className="font-bold">
@@ -4071,6 +4153,48 @@ export function MatchCompanion({ units }: MatchCompanionProps) {
                       </span>
                     )}
                   </div>
+                </div>
+              )}
+
+              {/* Size Rules Card for Giant / Colossal / Tiny Figures (Great Size, Giant Reach, Willpower 3-6, Colossal Stamina!) */}
+              {selectedSizeProfile && selectedSizeProfile.size !== 'standard' && (
+                <div className="bg-surface-900 border border-amber-500/45 rounded-2xl p-4 space-y-2.5">
+                  <div className="flex flex-wrap items-center justify-between gap-2">
+                    <h3 className="text-xs font-black uppercase tracking-wider text-amber-300 flex items-center gap-1.5">
+                      {selectedSizeProfile.shortBadge} · Reglas Especiales de Tamaño
+                    </h3>
+                    {selectedSizeProfile.size === 'colossal' &&
+                      isSelectedOwnedByActivePlayer &&
+                      currentPhase === 'actions' &&
+                      !validSelectedUnit.isKO &&
+                      validSelectedUnit.actionTokens >= 2 &&
+                      !validSelectedUnit.actedThisTurn &&
+                      !validSelectedUnit.colossalStaminaActive &&
+                      actionsUsed < actionLimit && (
+                        <button
+                          type="button"
+                          onClick={() => handleActivateColossalStamina(validSelectedUnit)}
+                          className="px-2.5 py-1 rounded-xl bg-amber-500 hover:bg-amber-400 text-slate-950 text-[11px] font-black transition"
+                          title={
+                            selectedSizeProfile.hasColossalStaminaTrait
+                              ? 'Trait en carta: habilita 1 acción con 2 fichas recibiendo 1 daño inevitable (no limpia fichas este turno)'
+                              : 'Regla Legacy / Golden: habilita 1 acción con 2 fichas recibiendo 1 daño inevitable (en Modern fue reemplazada por Willpower 3–6)'
+                          }
+                        >
+                          ⚡ Colossal Stamina{selectedSizeProfile.hasColossalStaminaTrait ? '' : ' (Legacy)'} · +1 acción (1 daño inevitable)
+                        </button>
+                      )}
+                  </div>
+                  {validSelectedUnit.colossalStaminaActive && (
+                    <div className="px-2.5 py-1.5 rounded-lg bg-amber-500/20 border border-amber-400 text-amber-100 text-xs font-black">
+                      ⚡ Colossal Stamina ACTIVA: elegí la acción de {activeUnitCatalog.name} abajo (no recibe 3ra ficha y no limpiará fichas este turno).
+                    </div>
+                  )}
+                  <ul className="space-y-1 text-[11px] text-slate-200 leading-relaxed">
+                    {selectedSizeProfile.rulesSummaryEs.map((line, i) => (
+                      <li key={i}>{line}</li>
+                    ))}
+                  </ul>
                 </div>
               )}
 
@@ -4765,7 +4889,9 @@ export function MatchCompanion({ units }: MatchCompanionProps) {
                       >
                         <Dices className="w-4 h-4" />
                         {activeAction.attackKind
-                          ? `Lanzar Ataque 2d6 (+1 ficha de acción)`
+                          ? activeAction.costsActionToken
+                            ? `Lanzar Ataque 2d6 (+1 ficha de acción)`
+                            : `Lanzar Ataque 2d6 (Acción FREE · sin ficha)`
                           : `Ejecutar ${activeAction.label}`}
                       </button>
                     </div>

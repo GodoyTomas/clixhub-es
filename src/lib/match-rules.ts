@@ -1,4 +1,5 @@
 import { getPacPower } from '@/data/pac-powers';
+import { getUnitSizeProfile } from '@/lib/size-rules';
 import { getReadableSpanishText } from '@/lib/translator';
 import {
   DialClick,
@@ -200,6 +201,7 @@ export function applyClearingPhase(units: MatchUnitState[]): {
       actionTokens: (shouldClear ? 0 : u.actionTokens) as 0 | 1 | 2,
       actedThisTurn: false,
       movedThisTurn: false,
+      colossalStaminaActive: false,
       usedFreePowersThisTurn: [],
     };
   });
@@ -336,7 +338,12 @@ export function calculateDefenderEffectiveDefense(
 
   let defense = stats.defense;
   const bonuses: string[] = [];
+  const defSizeProfile = getUnitSizeProfile(defenderUnit);
 
+  if (attackKind === 'range' && defSizeProfile.rangeDefenseBonus > 0) {
+    defense += defSizeProfile.rangeDefenseBonus;
+    bonuses.push(`+${defSizeProfile.rangeDefenseBonus} Tamaño Diminuto (Tiny)`);
+  }
   if (attackKind === 'range' && defenderState.inHindering) {
     defense += 1;
     bonuses.push('+1 Terreno Difícil');
@@ -478,7 +485,7 @@ export function getAvailableUnitActions(
     turnCtx?.actionLimit !== undefined && turnCtx?.actionsUsed !== undefined
       ? turnCtx.actionsUsed < turnCtx.actionLimit
       : true;
-  const hasTokenCapacity = matchUnit.actionTokens < 2;
+  const hasTokenCapacity = matchUnit.actionTokens < 2 || Boolean(matchUnit.colossalStaminaActive);
   const alreadyActed = Boolean(matchUnit.actedThisTurn);
   const canTakeCosted = isActionsPhase && hasTokenCapacity && !alreadyActed && hasActionBudget;
 
@@ -510,6 +517,8 @@ export function getAvailableUnitActions(
       : undefined;
 
   const hasBattleFury = active.damage === 'battle_fury';
+  const sizeProfile = getUnitSizeProfile(unit);
+  const reachTag = sizeProfile.giantReach > 0 ? ` · Giant Reach ${sizeProfile.giantReach}` : '';
   const hasEnemies = turnCtx?.hasLivingEnemies ?? true;
   const isTurnOne = turnCtx?.turnNumber === 1;
   const isFirstTurnWindow = typeof turnCtx?.turnNumber === 'number' && turnCtx.turnNumber <= 2;
@@ -590,14 +599,20 @@ export function getAvailableUnitActions(
     });
   }
 
-  if (active.defense === 'willpower') {
+  if (active.defense === 'willpower' || sizeProfile.hasGreatSize) {
     const used = usedFree.has('willpower');
     const hasTokens = matchUnit.actionTokens > 0;
+    const isGreatSizeWp = sizeProfile.hasGreatSize;
+    const targetRange = isGreatSizeWp ? '3-6' : '5-6';
     actions.push({
       id: 'willpower',
       kind: 'FREE',
-      label: 'Fuerza de Voluntad (1d6)',
-      description: 'Inicio de turno: lanza 1d6; con 5-6 retira 1 ficha de acción de esta figura.',
+      label: isGreatSizeWp
+        ? `Fuerza de Voluntad · Great Size (1d6 · ${targetRange})`
+        : 'Fuerza de Voluntad (1d6 · 5-6)',
+      description: isGreatSizeWp
+        ? `Inicio de turno (Great Size · ${sizeProfile.labelEs}): lanza 1d6; con 3, 4, 5 o 6 retira 1 ficha de acción de esta figura.`
+        : 'Inicio de turno: lanza 1d6; con 5-6 retira 1 ficha de acción de esta figura.',
       costsActionToken: false,
       canExecute: canTakeBeginning && !used && hasTokens,
       disabledReason: used
@@ -605,7 +620,9 @@ export function getAvailableUnitActions(
         : !hasTokens
         ? 'No necesaria (Regla 1.2): esta figura tiene 0 fichas de acción.'
         : beginningBlockedReason,
-      ruleJustification: 'PAC 2026 · Inicio de turno (Fase 1 · 1d6 · 5-6 retira 1 ficha, sin costo de acción).',
+      ruleJustification: isGreatSizeWp
+        ? 'Reglamento 2026 · Great Size otorga Willpower integrada (3–6 en 1d6, Fase 1 Inicio).'
+        : 'PAC 2026 · Inicio de turno (Fase 1 · 1d6 · 5-6 retira 1 ficha, sin costo de acción).',
       requiresTarget: 'none',
       powerId: 'willpower',
     });
@@ -688,17 +705,27 @@ export function getAvailableUnitActions(
     });
   }
 
-  // Standard & Speed-Power Movement / Attack combos
+  // Standard & Speed-Power Movement / Attack combos (Size-aware Break Away!)
+  const breakAwayAutoBySize = sizeProfile.size === 'colossal';
+  const breakAwayPlusBySize = sizeProfile.size === 'giant';
   actions.push({
     id: 'break_away',
     kind: 'FREE',
     label: hasAutoBreakAway
       ? 'Break Away (Automático)'
+      : breakAwayAutoBySize
+      ? 'Break Away (Auto vs Estándar/Tiny · +1 vs Gigantes)'
+      : breakAwayPlusBySize
+      ? 'Break Away (Gigante: 1d6 +1 vs Estándar · Auto vs Tiny)'
       : hasPlasticity
       ? 'Break Away (1d6 +2 Plasticity)'
       : 'Break Away (1d6 · 4-6)',
     description: hasAutoBreakAway
       ? 'Se separa automáticamente de rivales adyacentes gracias a su poder/movimiento mejorado.'
+      : breakAwayAutoBySize
+      ? 'Colosal (2+ tamaños mayor): se separa automáticamente de figuras Estándar y Diminutas (ignora Plasticity), y suma +1 vs Gigantes.'
+      : breakAwayPlusBySize
+      ? 'Gigante: suma +1 a la tirada contra figuras Estándar (se separa con 3-6) y se separa automáticamente de Diminutas.'
       : hasPlasticity
       ? 'Lanza 1d6 + 2 (éxito con 2-6) para separarse de un rival adyacente.'
       : 'Si está adyacente a un rival, lanza 1d6 (éxito con 4-6) antes de moverse.',
@@ -708,7 +735,7 @@ export function getAvailableUnitActions(
     ruleJustification: 'Regla 2.2 · Chequeo de separación antes de moverte en Fase 2 (Acciones).',
     requiresTarget: 'none',
     rollHint: 'break_away',
-    hasAutoBreakAway,
+    hasAutoBreakAway: hasAutoBreakAway || breakAwayAutoBySize,
     hasPlasticity,
   });
 
@@ -728,8 +755,12 @@ export function getAvailableUnitActions(
     actions.push({
       id: 'charge',
       kind: 'POWER',
-      label: `Carga (${halfSpeed} cas. + Ataque CLOSE)`,
-      description: `POWER: Mueve hasta ${halfSpeed} casillas (½ Vel) y realiza un ataque cuerpo a cuerpo.`,
+      label: `Carga (${halfSpeed} cas. + Ataque CLOSE${reachTag})`,
+      description: `POWER: Mueve hasta ${halfSpeed} casillas (½ Vel) y realiza un ataque cuerpo a cuerpo${
+        sizeProfile.giantReach > 0
+          ? ` hasta a ${sizeProfile.giantReach} casillas (Giant Reach, ignora Stealth y elevación).`
+          : '.'
+      }`,
       costsActionToken: true,
       canExecute: canTakeCosted && hasTargetableEnemies,
       disabledReason: costedBlockedReason ?? enemyBlockedReason,
@@ -810,19 +841,23 @@ export function getAvailableUnitActions(
     });
   }
 
-  // Standard CLOSE Attack (with Exploit Weakness / Close Combat Expert / Blades awareness)
+  // Standard CLOSE Attack (with Exploit Weakness / Close Combat Expert / Giant Reach awareness)
   const hasExploit = active.damage === 'exploit_weakness';
   const hasCCE = active.damage === 'close_combat_expert';
   actions.push({
     id: 'close_attack',
     kind: 'CLOSE',
     label: hasExploit
-      ? `Ataque CLOSE + Explotar Debilidad (Penetrante)`
+      ? `Ataque CLOSE + Explotar Debilidad (Penetrante${reachTag})`
       : hasCCE
-      ? `Ataque CLOSE (+1 ATQ / +1 DAÑ CCE)`
-      : `Ataque Cuerpo a Cuerpo (ATQ ${stats.attack} · DAÑ ${stats.damage})`,
+      ? `Ataque CLOSE (+1 ATQ / +1 DAÑ CCE${reachTag})`
+      : `Ataque Cuerpo a Cuerpo (ATQ ${stats.attack} · DAÑ ${stats.damage}${reachTag})`,
     description: hasExploit
-      ? 'CLOSE: El daño de este ataque es penetrante (ignora reductores estándar).'
+      ? `CLOSE: El daño de este ataque es penetrante (ignora reductores estándar)${
+          sizeProfile.giantReach > 0 ? `. Giant Reach ${sizeProfile.giantReach} casillas.` : '.'
+        }`
+      : sizeProfile.giantReach > 0
+      ? `CLOSE (Giant Reach ${sizeProfile.giantReach} casillas): Lanza 2d6 + Ataque contra Defensa de un rival hasta a ${sizeProfile.giantReach} casillas (ignora Stealth y elevación).`
       : 'CLOSE: Lanza 2d6 + Ataque contra Defensa de un rival adyacente.',
     costsActionToken: true,
     canExecute: canTakeCosted && hasTargetableEnemies,
@@ -1125,6 +1160,29 @@ export function getAvailableUnitActions(
       requiresTarget: 'none',
       costsActionToken: costsToken,
       rollHint,
+    });
+  }
+
+  // Colossal Retaliation (FREE counter-attack when printed on the Colossal's card!)
+  if (sizeProfile.hasColossalRetaliation) {
+    const usedRet = usedFree.has('colossal_retaliation');
+    const retBlocked = phaseBlockedReason
+      ? phaseBlockedReason
+      : usedRet
+      ? 'Ya activaste Colossal Retaliation en este turno.'
+      : enemyBlockedReason;
+    actions.push({
+      id: 'colossal_retaliation',
+      kind: 'FREE',
+      label: `💥 Colossal Retaliation (FREE · Contraataque${reachTag})`,
+      description:
+        'FREE (1 Colossal Retaliation por turno): si un rival dañó a un aliado desde tu último turno, recolocá al Colosal y hacé un ataque cuerpo a cuerpo gratis contra ese rival.',
+      costsActionToken: false,
+      canExecute: !retBlocked,
+      disabledReason: retBlocked,
+      ruleJustification: 'Regla Colosal · Acción FREE (no consume ficha ni acción del turno).',
+      requiresTarget: 'enemy',
+      attackKind: 'close',
     });
   }
 
