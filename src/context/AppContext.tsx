@@ -3,6 +3,7 @@
 import React, { createContext, useCallback, useContext, useEffect, useMemo, useRef, useState } from 'react';
 import { clientFetchUnitDetail } from '@/lib/catalog-client';
 import { calculateThemeTeam } from '@/lib/match-rules';
+import { createDefaultMatchMapObjects } from '@/lib/map-objects';
 import {
   FormatLegality,
   LanguageMode,
@@ -95,6 +96,7 @@ interface AppContextValue {
   removeEquipmentFromTeam: (teamId: string, equipId: string) => void;
   toggleEquipmentFree: (teamId: string, equipId: string) => void;
   assignEquipmentToMember: (teamId: string, equipId: string, memberInstanceId?: string) => void;
+  updateTeamEquipment: (teamId: string, equipId: string, patch: Partial<TeamEquipment>) => void;
   updateTeamMeta: (
     teamId: string,
     patch: Partial<Pick<SavedTeam, 'name' | 'pointLimit' | 'format' | 'notes'>>
@@ -260,12 +262,30 @@ function buildPlayerState(
         modifiers: eq.modifiers,
         grantedPowers: eq.grantedPowers,
         minRange: eq.minRange,
+        giantReach: eq.giantReach,
         modes: eq.modes,
         activeModeId: eq.activeModeId ?? eq.modes?.[0]?.id,
         hasWheelRoll: eq.hasWheelRoll,
+        wheelType: eq.wheelType,
         beginningTrigger: eq.beginningTrigger,
         actionEffect: eq.actionEffect,
         onHitEffect: eq.onHitEffect,
+        healsOnClear: eq.healsOnClear,
+        allowMultipleEquip: eq.allowMultipleEquip,
+        sidelineEquipMinRoll: eq.sidelineEquipMinRoll,
+        cardDeck: eq.cardDeck
+          ? {
+              ...eq.cardDeck,
+              pool: eq.cardDeck.pool.map((c) => ({ ...c })),
+              selected: eq.cardDeck.selected.map((c) => ({ ...c })),
+            }
+          : undefined,
+        swapEquipmentOptions: eq.swapEquipmentOptions?.map((o) => ({ ...o })),
+        swapEquipmentTiming: eq.swapEquipmentTiming,
+        constructPool: eq.constructPool?.map((c) => ({ ...c })),
+        generatedConstructIds: eq.generatedConstructIds ? [...eq.generatedConstructIds] : [],
+        constructFreeWithKeyword: eq.constructFreeWithKeyword,
+        powerBoostNotes: eq.powerBoostNotes ? [...eq.powerBoostNotes] : undefined,
       }));
     }
     return mu;
@@ -301,6 +321,7 @@ function migrateMatchSession(raw: MatchSession | null): MatchSession | null {
       activePlayerId: raw.activePlayerId ?? 'p1',
       phase: raw.phase ?? 'beginning',
       actionsUsedThisTurn: raw.actionsUsedThisTurn ?? 0,
+      mapObjects: Array.isArray(raw.mapObjects) ? raw.mapObjects : createDefaultMatchMapObjects(),
       log: Array.isArray(raw.log) ? raw.log : [],
     };
   }
@@ -818,6 +839,25 @@ export function AppProvider({ children }: { children: React.ReactNode }) {
     []
   );
 
+  const updateTeamEquipment = useCallback(
+    (teamId: string, equipId: string, patch: Partial<TeamEquipment>) => {
+      setTeams((prev) =>
+        prev.map((t) =>
+          t.id === teamId
+            ? {
+                ...t,
+                equipment: (t.equipment ?? []).map((e) =>
+                  e.id === equipId ? { ...e, ...patch } : e
+                ),
+                updatedAt: new Date().toISOString(),
+              }
+            : t
+        )
+      );
+    },
+    []
+  );
+
   const updateTeamMeta = useCallback(
     (
       teamId: string,
@@ -877,6 +917,7 @@ export function AppProvider({ children }: { children: React.ReactNode }) {
         phase: 'beginning',
         actionsUsedThisTurn: 0,
         players: [p1, p2],
+        mapObjects: createDefaultMatchMapObjects(),
         log: initialLog,
         myVictoryPoints: 0,
         opponentVictoryPoints: 0,
@@ -1186,6 +1227,7 @@ export function AppProvider({ children }: { children: React.ReactNode }) {
       removeEquipmentFromTeam,
       toggleEquipmentFree,
       assignEquipmentToMember,
+      updateTeamEquipment,
       updateTeamMeta,
       matchSession,
       startMatchFromTeam,
@@ -1233,6 +1275,7 @@ export function AppProvider({ children }: { children: React.ReactNode }) {
       removeEquipmentFromTeam,
       toggleEquipmentFree,
       assignEquipmentToMember,
+      updateTeamEquipment,
       updateTeamMeta,
       matchSession,
       startMatchFromTeam,

@@ -53,6 +53,15 @@ import {
   parseEquipmentFromUnit,
 } from '@/lib/equipment-effects';
 import {
+  canUnitPickUpMapObject,
+  createDefaultMatchMapObjects,
+  getMapObjectKindBadge,
+  MAP_OBJECT_PRESETS,
+  MapObjectPreset,
+  shouldAutoDropHeldObjectOnClick,
+  unitHasSuperStrength,
+} from '@/lib/map-objects';
+import {
   detectSpecialMechanics,
   GeneratorMechanic,
   KoInheritanceMechanic,
@@ -80,6 +89,7 @@ import {
 import {
   EquippedItem,
   InheritedAbility,
+  MapObject,
   MatchLogEntry,
   MatchPhase,
   MatchPlayerState,
@@ -146,12 +156,30 @@ function equippedToReserve(item: EquippedItem, prefix: string): TeamEquipment {
     modifiers: item.modifiers,
     grantedPowers: item.grantedPowers,
     minRange: item.minRange,
+    giantReach: item.giantReach,
     modes: item.modes,
     activeModeId: item.activeModeId,
     hasWheelRoll: item.hasWheelRoll,
+    wheelType: item.wheelType,
     beginningTrigger: item.beginningTrigger,
     actionEffect: item.actionEffect,
     onHitEffect: item.onHitEffect,
+    healsOnClear: item.healsOnClear,
+    allowMultipleEquip: item.allowMultipleEquip,
+    sidelineEquipMinRoll: item.sidelineEquipMinRoll,
+    cardDeck: item.cardDeck
+      ? {
+          ...item.cardDeck,
+          pool: item.cardDeck.pool.map((c) => ({ ...c })),
+          selected: item.cardDeck.selected.map((c) => ({ ...c })),
+        }
+      : undefined,
+    swapEquipmentOptions: item.swapEquipmentOptions?.map((o) => ({ ...o })),
+    swapEquipmentTiming: item.swapEquipmentTiming,
+    constructPool: item.constructPool?.map((c) => ({ ...c })),
+    generatedConstructIds: item.generatedConstructIds ? [...item.generatedConstructIds] : [],
+    constructFreeWithKeyword: item.constructFreeWithKeyword,
+    powerBoostNotes: item.powerBoostNotes ? [...item.powerBoostNotes] : undefined,
   };
 }
 
@@ -168,12 +196,30 @@ function reserveToEquipped(eq: TeamEquipment): EquippedItem {
     modifiers: eq.modifiers,
     grantedPowers: eq.grantedPowers,
     minRange: eq.minRange,
+    giantReach: eq.giantReach,
     modes: eq.modes,
     activeModeId: eq.activeModeId ?? eq.modes?.[0]?.id,
     hasWheelRoll: eq.hasWheelRoll,
+    wheelType: eq.wheelType,
     beginningTrigger: eq.beginningTrigger,
     actionEffect: eq.actionEffect,
     onHitEffect: eq.onHitEffect,
+    healsOnClear: eq.healsOnClear,
+    allowMultipleEquip: eq.allowMultipleEquip,
+    sidelineEquipMinRoll: eq.sidelineEquipMinRoll,
+    cardDeck: eq.cardDeck
+      ? {
+          ...eq.cardDeck,
+          pool: eq.cardDeck.pool.map((c) => ({ ...c })),
+          selected: eq.cardDeck.selected.map((c) => ({ ...c })),
+        }
+      : undefined,
+    swapEquipmentOptions: eq.swapEquipmentOptions?.map((o) => ({ ...o })),
+    swapEquipmentTiming: eq.swapEquipmentTiming,
+    constructPool: eq.constructPool?.map((c) => ({ ...c })),
+    generatedConstructIds: eq.generatedConstructIds ? [...eq.generatedConstructIds] : [],
+    constructFreeWithKeyword: eq.constructFreeWithKeyword,
+    powerBoostNotes: eq.powerBoostNotes ? [...eq.powerBoostNotes] : undefined,
   };
 }
 
@@ -299,6 +345,15 @@ export function MatchCompanion({ units }: MatchCompanionProps) {
   const [inMatchEqResults, setInMatchEqResults] = useState<Unit[]>([]);
   const [inMatchEqLoading, setInMatchEqLoading] = useState<boolean>(false);
   const [equippingOfficialId, setEquippingOfficialId] = useState<string | null>(null);
+  const [openDeckPickerId, setOpenDeckPickerId] = useState<string | null>(null);
+  const [openConstructPickerId, setOpenConstructPickerId] = useState<string | null>(null);
+  const [swappingEqId, setSwappingEqId] = useState<string | null>(null);
+  const [spawningConstructId, setSpawningConstructId] = useState<string | null>(null);
+  const [pickupPrompt, setPickupPrompt] = useState<{
+    unitInstanceId: string;
+    unitName: string;
+    actionLabel: string;
+  } | null>(null);
 
   // Special Mechanics UI states (Sideline Swap / Generators / KO Inheritance / Counters)
   const [swapModalState, setSwapModalState] = useState<{
@@ -578,12 +633,19 @@ export function MatchCompanion({ units }: MatchCompanionProps) {
   const opponentPlayer: MatchPlayerState = activePlayerId === 'p1' ? p2 : p1;
   const currentPhase: MatchPhase = matchSession.phase ?? 'beginning';
   const matchLog = matchSession.log ?? [];
+  const mapObjects: MapObject[] = matchSession.mapObjects ?? createDefaultMatchMapObjects();
+  const availableOnMapObjects = mapObjects.filter((o) => o.status === 'on_map');
 
-  // Helper to update a specific player + append a log entry
+  // Helper to update a specific player + mapObjects + append a log entry
   const mutateMatch = (
-    mutator: (p1Cur: MatchPlayerState, p2Cur: MatchPlayerState) => {
+    mutator: (
+      p1Cur: MatchPlayerState,
+      p2Cur: MatchPlayerState,
+      curMapObjects: MapObject[]
+    ) => {
       p1?: MatchPlayerState;
       p2?: MatchPlayerState;
+      mapObjects?: MapObject[];
       actionsUsedDelta?: number;
       nextPhase?: MatchPhase;
       nextActivePlayerId?: 'p1' | 'p2';
@@ -595,9 +657,11 @@ export function MatchCompanion({ units }: MatchCompanionProps) {
     updateMatchSession((prev) => {
       if (!prev.players) return prev;
       const [cur1, cur2] = prev.players;
-      const patch = mutator(cur1, cur2);
+      const curObjs = prev.mapObjects ?? createDefaultMatchMapObjects();
+      const patch = mutator(cur1, cur2, curObjs);
       const next1 = patch.p1 ?? cur1;
       const next2 = patch.p2 ?? cur2;
+      const nextObjs = patch.mapObjects ?? curObjs;
       const nextTurn = patch.incrementTurn ? prev.turnNumber + 1 : prev.turnNumber;
       const nextActive = patch.nextActivePlayerId ?? prev.activePlayerId ?? 'p1';
       const nextActions = patch.resetActionsUsed
@@ -631,6 +695,7 @@ export function MatchCompanion({ units }: MatchCompanionProps) {
         phase: patch.nextPhase ?? prev.phase ?? 'beginning',
         actionsUsedThisTurn: nextActions,
         players: [next1, next2],
+        mapObjects: nextObjs,
         units: next1.units,
         log: nextLog,
       };
@@ -922,7 +987,7 @@ export function MatchCompanion({ units }: MatchCompanionProps) {
     }
   };
 
-  // Execute Sideline Swap (replaces figure on SAME click number, preserves tokens & equipment, puts outgoing into Sideline!)
+  // Execute Sideline Swap (Rules 21.12 & 25.2d: same click, preserves tokens & acted/carried ONLY; drops equipped items & held map objects onto the map square!)
   const handleExecuteSidelineSwap = async (
     outgoingMu: MatchUnitState,
     ownerId: 'p1' | 'p2',
@@ -962,8 +1027,24 @@ export function MatchCompanion({ units }: MatchCompanionProps) {
       ? describeClickPowersSummary(fullUnit, targetClick, outgoingMu.outwittedSlots).join(', ')
       : '';
 
+    // Rule 25.2d (2025/2026): replacing a character unequips all equipment (dropped in square) and drops held map objects!
+    const droppedEq = outgoingMu.equippedItems ?? [];
+    const returnedReserve: TeamEquipment[] = droppedEq.map((i) =>
+      equippedToReserve(i, 'swap-drop')
+    );
+    const droppedHeldObj = outgoingMu.heldObject ?? null;
+    const dropNotes: string[] = [];
+    if (droppedEq.length > 0) {
+      dropNotes.push(
+        `🎒 Regla 25.2d: ${droppedEq.map((i) => i.name).join(', ')} cayó en su casilla (re-equipar con POWER +1 ficha)`
+      );
+    }
+    if (droppedHeldObj) {
+      dropNotes.push(`📦 "${droppedHeldObj.name}" cayó en su casilla del mapa`);
+    }
+
     mutateMatch(
-      (c1, c2) => {
+      (c1, c2, curObjs) => {
         const swapInPlayer = (pl: MatchPlayerState): MatchPlayerState => {
           if (pl.id !== ownerId) return pl;
           const nextUnits = pl.units.map((u) =>
@@ -975,6 +1056,8 @@ export function MatchCompanion({ units }: MatchCompanionProps) {
                   imageUrl: incoming.imageUrl || fullUnit?.image_url,
                   name: incoming.name,
                   currentClick: targetClick,
+                  equippedItems: [],
+                  heldObject: null,
                   usedFreePowersThisTurn: Array.from(
                     new Set([...(u.usedFreePowersThisTurn ?? []), 'sideline_swap'])
                   ),
@@ -990,23 +1073,38 @@ export function MatchCompanion({ units }: MatchCompanionProps) {
           return {
             ...pl,
             units: nextUnits,
+            teamEquipment:
+              returnedReserve.length > 0
+                ? [...(pl.teamEquipment ?? []), ...returnedReserve]
+                : pl.teamEquipment,
             sideline: alreadyHasOutgoing
               ? filteredSideline
               : [outgoingAsSideline, ...filteredSideline],
           };
         };
-        return { p1: swapInPlayer(c1), p2: swapInPlayer(c2) };
+        const nextObjs = droppedHeldObj
+          ? curObjs.map((o) =>
+              o.id === droppedHeldObj.id
+                ? { ...o, status: 'on_map' as const, heldByInstanceId: undefined }
+                : o
+            )
+          : curObjs;
+        return { p1: swapInPlayer(c1), p2: swapInPlayer(c2), mapObjects: nextObjs };
       },
       {
         category: 'power',
-        message: `🔄 Cambio de Sideline: ${outgoingMu.name} (${outgoingMu.unitCode ?? outgoingMu.unitId}) → ${incoming.name} (${incoming.unitCode ?? incoming.unitId}) en Clic #${targetClick} (conserva ${outgoingMu.actionTokens} ficha/s)${
+        message: `🔄 Cambio de Sideline (Regla 21.12): ${outgoingMu.name} (${outgoingMu.unitCode ?? outgoingMu.unitId}) → ${incoming.name} (${incoming.unitCode ?? incoming.unitId}) en Clic #${targetClick} (conserva ${outgoingMu.actionTokens} ficha/s)${
           powersNote ? ` · Poderes: ${powersNote}` : ''
-        }.`,
+        }${dropNotes.length > 0 ? ` · ${dropNotes.join(' · ')}` : ''}.`,
       }
     );
 
     setSwapModalState(null);
-    showToast(`🔄 Reemplazado por ${incoming.name} en Clic #${targetClick}`);
+    showToast(
+      droppedEq.length > 0
+        ? `🔄 ${incoming.name} entró en C${targetClick} · ${droppedEq.map((i) => i.name).join(', ')} cayó en la casilla (equipalo con POWER)`
+        : `🔄 Reemplazado por ${incoming.name} en Clic #${targetClick}`
+    );
   };
 
   // Spawn Generated Character or Bystander (Sgt. Rock -> Easy Company Soldier C5, Morlun -> Bora & Brix / Daemos / Solus!)
@@ -1293,32 +1391,79 @@ export function MatchCompanion({ units }: MatchCompanionProps) {
     showToast(`✨ Bystander "${cleanName}" agregado al tablero`);
   };
 
-  // Equip an unassigned Team Builder equipment item onto a figure in-match
-  const handleEquipFromTeamReserve = (mu: MatchUnitState, eq: TeamEquipment) => {
+  // Equip an unassigned / dropped equipment item onto a figure in-match (Rule 25.2a: POWER +1 token by default, or FREE via special effect!)
+  const handleEquipFromTeamReserve = (
+    mu: MatchUnitState,
+    eq: TeamEquipment,
+    costMode: 'power' | 'free' = 'power'
+  ) => {
     const ownerId: 'p1' | 'p2' = p1.units.some((u) => u.instanceId === mu.instanceId) ? 'p1' : 'p2';
+    const isPower = costMode === 'power';
+    if (isPower) {
+      if (ownerId !== activePlayerId) {
+        showToast('Solo podés usar POWER: Equipar durante el turno de este jugador');
+        return;
+      }
+      if (currentPhase !== 'actions') {
+        showToast('Fuera de momento (Regla 25.2a): POWER: Equipar solo se ejecuta en Fase 2 (Acciones)');
+        return;
+      }
+      if (mu.actedThisTurn) {
+        showToast(`${mu.name} ya realizó su acción con costo este turno (no puede usar POWER: Equipar)`);
+        return;
+      }
+      if (mu.actionTokens >= 2 && !mu.colossalStaminaActive) {
+        showToast(`${mu.name} tiene 2 fichas de acción (agotada) y no puede usar POWER: Equipar`);
+        return;
+      }
+      if (actionsUsed >= actionLimit) {
+        showToast(`Alcanzaste el límite de ${actionLimit} acciones este turno`);
+        return;
+      }
+    }
+
     const newItem = reserveToEquipped(eq);
+    const nextTokens = isPower
+      ? (Math.min(2, mu.actionTokens + 1) as 0 | 1 | 2)
+      : mu.actionTokens;
     mutateMatch(
       (c1, c2) => {
         const apply = (pl: MatchPlayerState): MatchPlayerState => {
-          if (pl.id !== ownerId) return pl;
+          const removeFromReserve = (pl.teamEquipment ?? []).filter((x) => x.id !== eq.id);
           return {
             ...pl,
-            teamEquipment: (pl.teamEquipment ?? []).filter((x) => x.id !== eq.id),
+            teamEquipment: removeFromReserve,
             units: pl.units.map((u) =>
               u.instanceId === mu.instanceId
-                ? { ...u, equippedItems: [...(u.equippedItems ?? []), newItem] }
+                ? {
+                    ...u,
+                    actionTokens: nextTokens,
+                    actedThisTurn: isPower ? true : u.actedThisTurn,
+                    colossalStaminaActive: isPower ? false : u.colossalStaminaActive,
+                    equippedItems: [...(u.equippedItems ?? []), newItem],
+                  }
                 : u
             ),
           };
         };
-        return { p1: apply(c1), p2: apply(c2) };
+        return {
+          p1: apply(c1),
+          p2: apply(c2),
+          actionsUsedDelta: isPower ? 1 : 0,
+        };
       },
       {
         category: 'power',
-        message: `🎒 ${mu.name} equipó "${eq.name}" desde la reserva del equipo.`,
+        message: isPower
+          ? `🎒 ${mu.name} equipó "${eq.name}" desde la casilla/mapa (Regla 25.2a · POWER · +1 ficha → ${nextTokens}).`
+          : `🎒 ${mu.name} equipó "${eq.name}" (FREE / Efecto especial · sin ficha).`,
       }
     );
-    showToast(`🎒 ${mu.name} equipó ${eq.name}`);
+    showToast(
+      isPower
+        ? `🎒 ${mu.name} equipó ${eq.name} (POWER · +1 ficha)`
+        : `🎒 ${mu.name} equipó ${eq.name} (FREE)`
+    );
   };
 
   // Equip an official HCUnits equipment card directly mid-match (parses modes, PAC powers & triggers!)
@@ -1339,12 +1484,24 @@ export function MatchCompanion({ units }: MatchCompanionProps) {
         modifiers: parsed?.modifiers,
         grantedPowers: parsed?.grantedPowers,
         minRange: parsed?.minRange,
+        giantReach: parsed?.giantReach,
         modes: parsed?.modes,
         activeModeId: parsed?.activeModeId,
         hasWheelRoll: parsed?.hasWheelRoll,
+        wheelType: parsed?.wheelType,
         beginningTrigger: parsed?.beginningTrigger,
         actionEffect: parsed?.actionEffect,
         onHitEffect: parsed?.onHitEffect,
+        healsOnClear: parsed?.healsOnClear,
+        allowMultipleEquip: parsed?.allowMultipleEquip,
+        sidelineEquipMinRoll: parsed?.sidelineEquipMinRoll,
+        cardDeck: parsed?.cardDeck,
+        swapEquipmentOptions: parsed?.swapEquipmentOptions,
+        swapEquipmentTiming: parsed?.swapEquipmentTiming,
+        constructPool: parsed?.constructPool,
+        generatedConstructIds: [],
+        constructFreeWithKeyword: parsed?.constructFreeWithKeyword,
+        powerBoostNotes: parsed?.powerBoostNotes,
       });
       setInMatchEqQuery('');
       setInMatchEqResults([]);
@@ -1396,17 +1553,351 @@ export function MatchCompanion({ units }: MatchCompanionProps) {
     );
   };
 
-  // Roll 1d6 to spin a multi-mode wheel equipment (FREE action once per turn)
+  // Roll 1d6 to spin a multi-mode wheel (Utility Belt BTU) OR random d6 mode (Peacemaker's Helmet)
   const handleRollEquipmentWheel = (mu: MatchUnitState, itemId: string) => {
     const item = (mu.equippedItems ?? []).find((i) => i.id === itemId);
     if (!item?.modes || item.modes.length < 2) return;
     const d6 = rollDie(6);
+
+    if (item.wheelType === 'd6_random') {
+      const matched = item.modes.find((m) => m.dieNumber === d6);
+      if (!matched) {
+        // Rolled 6 ("Choose any other result")!
+        updateUnitInAnyPlayer(
+          mu.instanceId,
+          (u) => ({
+            ...u,
+            usedFreePowersThisTurn: Array.from(
+              new Set([...(u.usedFreePowersThisTurn ?? []), `eq-wheel:${itemId}`])
+            ),
+          }),
+          {
+            log: {
+              category: 'dice',
+              message: `🎲 ${mu.name} (${item.name}): tiró 1d6 → [6] ¡Elegí cualquiera de los modos disponibles hasta tu próximo turno!`,
+            },
+          }
+        );
+        showToast(`🎲 ¡Sacaste 6 en ${item.name}! Elegí cualquier modo abajo.`);
+        return;
+      }
+      handleSetEquipmentMode(mu, itemId, matched.id, d6);
+      return;
+    }
+
     const curIdx = Math.max(
       0,
       item.modes.findIndex((m) => m.id === item.activeModeId)
     );
     const nextIdx = (curIdx + d6) % item.modes.length;
     handleSetEquipmentMode(mu, itemId, item.modes[nextIdx].id, d6);
+  };
+
+  // Flip / Reveal a Trick Arrow card (ON REVEAL) or flip a Utility Belt One-Shot face-up / face-down!
+  const handleFlipEquipmentCard = (
+    mu: MatchUnitState,
+    itemId: string,
+    cardId: string,
+    forceFaceUp?: boolean
+  ) => {
+    const item = (mu.equippedItems ?? []).find((i) => i.id === itemId);
+    const deck = item?.cardDeck;
+    const card = deck?.selected.find((c) => c.id === cardId);
+    if (!item || !deck || !card) return;
+
+    const nextFaceUp = forceFaceUp !== undefined ? forceFaceUp : !card.faceUp;
+    const isTrickArrowReveal = deck.kind === 'trick_arrow' && nextFaceUp && !card.faceUp;
+    const arrowKey = `eq-arrow:${itemId}`;
+
+    if (isTrickArrowReveal && mu.usedFreePowersThisTurn?.includes(arrowKey)) {
+      showToast('Regla Trick Arrow: solo podés revelar 1 Trick Arrow card por turno al impactar.');
+      return;
+    }
+
+    updateUnitInAnyPlayer(
+      mu.instanceId,
+      (u) => ({
+        ...u,
+        equippedItems: (u.equippedItems ?? []).map((eq) =>
+          eq.id !== itemId || !eq.cardDeck
+            ? eq
+            : {
+                ...eq,
+                cardDeck: {
+                  ...eq.cardDeck,
+                  selected: eq.cardDeck.selected.map((c) =>
+                    c.id === cardId ? { ...c, faceUp: nextFaceUp, used: nextFaceUp && deck.kind === 'trick_arrow' } : c
+                  ),
+                },
+              }
+        ),
+        usedFreePowersThisTurn: isTrickArrowReveal
+          ? Array.from(new Set([...(u.usedFreePowersThisTurn ?? []), arrowKey]))
+          : deck.kind === 'one_shot' && nextFaceUp && currentPhase === 'beginning'
+          ? Array.from(new Set([...(u.usedFreePowersThisTurn ?? []), `eq-beg:${itemId}`]))
+          : u.usedFreePowersThisTurn,
+      }),
+      {
+        log: {
+          category: 'power',
+          message: isTrickArrowReveal
+            ? `🏹 ON REVEAL · ${mu.name} reveló "${card.name}" (${item.name}): ${card.description}`
+            : deck.kind === 'one_shot'
+            ? nextFaceUp
+              ? `🌅 ${mu.name} volteó boca arriba "${card.name}" (${item.name}): lista para usar.`
+              : `📜 ${mu.name} usó "${card.name}" (${item.name}) y la volteó boca abajo: ${card.description}`
+            : `🎴 ${mu.name} colocó "${card.name}" (${item.name}) ${nextFaceUp ? 'boca arriba' : 'boca abajo'}.`,
+        },
+      }
+    );
+    showToast(
+      isTrickArrowReveal
+        ? `🏹 ON REVEAL: ${card.name} activada`
+        : deck.kind === 'one_shot'
+        ? nextFaceUp
+          ? `🌅 One-Shot "${card.name}" boca arriba`
+          : `📜 One-Shot "${card.name}" usada (boca abajo)`
+        : `🎴 ${card.name} → ${nextFaceUp ? 'boca arriba' : 'boca abajo'}`
+    );
+  };
+
+  // Pick / Swap which Trick Arrow cards (up to 3) or Utility Belt One-Shot are loaded in the deck!
+  const handleToggleDeckCard = (mu: MatchUnitState, itemId: string, poolCardId: string) => {
+    const item = (mu.equippedItems ?? []).find((i) => i.id === itemId);
+    const deck = item?.cardDeck;
+    if (!item || !deck) return;
+    const poolCard = deck.pool.find((c) => c.id === poolCardId);
+    if (!poolCard) return;
+
+    const already = deck.selected.some((c) => c.id === poolCardId);
+    let nextSelected = deck.selected;
+    if (deck.maxCards === 1) {
+      nextSelected = [{ ...poolCard, faceUp: deck.kind === 'one_shot', used: false }];
+    } else if (already) {
+      nextSelected = deck.selected.filter((c) => c.id !== poolCardId);
+    } else if (deck.selected.length < deck.maxCards) {
+      nextSelected = [...deck.selected, { ...poolCard, faceUp: false, used: false }];
+    } else {
+      showToast(`Máximo ${deck.maxCards} cartas: quitá una primero para cambiarla.`);
+      return;
+    }
+
+    updateUnitInAnyPlayer(
+      mu.instanceId,
+      (u) => ({
+        ...u,
+        equippedItems: (u.equippedItems ?? []).map((eq) =>
+          eq.id !== itemId || !eq.cardDeck
+            ? eq
+            : { ...eq, cardDeck: { ...eq.cardDeck, selected: nextSelected } }
+        ),
+      }),
+      {
+        log: {
+          category: 'power',
+          message: `🏹 ${mu.name} actualizó las cartas de ${item.name}: ${
+            nextSelected.map((c) => c.name).join(', ') || 'ninguna'
+          }.`,
+        },
+      }
+    );
+  };
+
+  // Swap swappable equipment from outside the game (e.g., Batarang ffgc026 <-> ffgc536 <-> ffgc538!)
+  const handleSwapEquippedCard = async (
+    mu: MatchUnitState,
+    itemId: string,
+    targetUnitId: string
+  ) => {
+    const oldItem = (mu.equippedItems ?? []).find((i) => i.id === itemId);
+    if (!oldItem || mu.isKO) return;
+    setSwappingEqId(targetUnitId);
+    try {
+      const detail = await clientFetchUnitDetail(targetUnitId).catch(() => null);
+      if (!detail) {
+        showToast('No se pudo cargar la versión alternativa del equipamiento');
+        return;
+      }
+      const parsed = parseEquipmentFromUnit(detail);
+      const swapped: EquippedItem = {
+        id: itemId,
+        unitId: detail.id,
+        unitCode: detail.unit_code,
+        name: `${detail.name} [${detail.unit_code}]`,
+        effect: parsed.effect,
+        points: oldItem.points,
+        freeCost: oldItem.freeCost,
+        imageUrl: detail.image_url,
+        modifiers: parsed.modifiers,
+        grantedPowers: parsed.grantedPowers,
+        minRange: parsed.minRange,
+        giantReach: parsed.giantReach,
+        modes: parsed.modes,
+        activeModeId: parsed.activeModeId,
+        hasWheelRoll: parsed.hasWheelRoll,
+        wheelType: parsed.wheelType,
+        beginningTrigger: parsed.beginningTrigger,
+        actionEffect: parsed.actionEffect,
+        onHitEffect: parsed.onHitEffect,
+        healsOnClear: parsed.healsOnClear,
+        allowMultipleEquip: parsed.allowMultipleEquip,
+        sidelineEquipMinRoll: parsed.sidelineEquipMinRoll,
+        cardDeck: parsed.cardDeck,
+        swapEquipmentOptions: parsed.swapEquipmentOptions,
+        swapEquipmentTiming: parsed.swapEquipmentTiming,
+        constructPool: parsed.constructPool,
+        generatedConstructIds: [],
+        constructFreeWithKeyword: parsed.constructFreeWithKeyword,
+        powerBoostNotes: parsed.powerBoostNotes,
+      };
+      updateUnitInAnyPlayer(
+        mu.instanceId,
+        (u) => ({
+          ...u,
+          equippedItems: (u.equippedItems ?? []).map((eq) => (eq.id === itemId ? swapped : eq)),
+          usedFreePowersThisTurn: Array.from(
+            new Set([...(u.usedFreePowersThisTurn ?? []), `eq-swap:${itemId}`, `eq-beg:${itemId}`])
+          ),
+        }),
+        {
+          log: {
+            category: 'power',
+            message: `🔄 ${mu.name} cambió equipamiento: ${oldItem.name} → ${swapped.name} (sin puntuar el anterior).`,
+          },
+        }
+      );
+      showToast(`🔄 Equipamiento cambiado a ${swapped.name}`);
+    } finally {
+      setSwappingEqId(null);
+    }
+  };
+
+  // Spawn an official Lantern Ring Construct bystander (tracks no-repeat per game, POWER or FREE!)
+  const handleSpawnEquipmentConstruct = async (
+    mu: MatchUnitState,
+    itemId: string,
+    constructId: string,
+    asFree: boolean
+  ) => {
+    const ownerId: 'p1' | 'p2' = p1.units.some((u) => u.instanceId === mu.instanceId) ? 'p1' : 'p2';
+    const item = (mu.equippedItems ?? []).find((i) => i.id === itemId);
+    if (!item || ownerId !== activePlayerId) {
+      showToast('Solo podés generar Constructs en el turno de este jugador');
+      return;
+    }
+    if (currentPhase !== 'actions') {
+      showToast('Fuera de momento: los Constructs se generan en Fase 2 (Acciones)');
+      return;
+    }
+    if ((item.generatedConstructIds ?? []).includes(constructId)) {
+      showToast('Este Construct ya fue generado por esta figura en esta partida.');
+      return;
+    }
+    if (!asFree) {
+      if (mu.actedThisTurn) {
+        showToast(`${mu.name} ya realizó su acción no-FREE este turno`);
+        return;
+      }
+      if (mu.actionTokens >= 2) {
+        showToast(`${mu.name} tiene 2 fichas (agotada)`);
+        return;
+      }
+      if (actionsUsed >= actionLimit) {
+        showToast(`Alcanzaste el límite de ${actionLimit} acciones este turno`);
+        return;
+      }
+    } else if (mu.usedFreePowersThisTurn?.includes(`eq-construct:${itemId}`)) {
+      showToast('Ya generaste un Construct este turno.');
+      return;
+    }
+
+    setSpawningConstructId(constructId);
+    try {
+      let constructUnit = unitMap.get(constructId) ?? null;
+      if (!constructUnit || constructUnit.dial.length === 0) {
+        constructUnit = await clientFetchUnitDetail(constructId).catch(() => null);
+      }
+      if (!constructUnit) {
+        showToast('No se pudo cargar el dial del Construct desde HCUnits');
+        return;
+      }
+      setDetailedUnits((prev) => ({ ...prev, [constructUnit!.id]: constructUnit! }));
+      cacheUnitOffline(constructUnit);
+
+      const newMatchUnit: MatchUnitState = {
+        instanceId: `const-${ownerId}-${Date.now()}-${Math.random().toString(36).slice(2, 5)}`,
+        unitId: constructUnit.id,
+        unitCode: constructUnit.unit_code,
+        imageUrl: constructUnit.image_url,
+        name: constructUnit.name,
+        points: 0,
+        startingClick: constructUnit.dial[0]?.click ?? 1,
+        currentClick: constructUnit.dial[0]?.click ?? 1,
+        actionTokens: 0,
+        actedThisTurn: false,
+        usedFreePowersThisTurn: [],
+        isKO: false,
+        isGenerated: true,
+        isBystander: true,
+        generatedBy: `${mu.name} (${item.name})`,
+        modifiers: { ...EMPTY_MODIFIERS },
+        outwittedSlots: [],
+        inHindering: false,
+      };
+
+      mutateMatch(
+        (c1, c2) => {
+          const apply = (pl: MatchPlayerState): MatchPlayerState => {
+            if (pl.id !== ownerId) return pl;
+            return {
+              ...pl,
+              units: [
+                ...pl.units.map((u) =>
+                  u.instanceId !== mu.instanceId
+                    ? u
+                    : {
+                        ...u,
+                        actionTokens: !asFree
+                          ? (Math.min(2, u.actionTokens + 1) as 0 | 1 | 2)
+                          : u.actionTokens,
+                        actedThisTurn: !asFree ? true : u.actedThisTurn,
+                        usedFreePowersThisTurn: Array.from(
+                          new Set([...(u.usedFreePowersThisTurn ?? []), `eq-construct:${itemId}`])
+                        ),
+                        equippedItems: (u.equippedItems ?? []).map((eq) =>
+                          eq.id !== itemId
+                            ? eq
+                            : {
+                                ...eq,
+                                generatedConstructIds: Array.from(
+                                  new Set([...(eq.generatedConstructIds ?? []), constructId])
+                                ),
+                              }
+                        ),
+                      }
+                ),
+                newMatchUnit,
+              ],
+            };
+          };
+          return {
+            p1: apply(c1),
+            p2: apply(c2),
+            actionsUsedDelta: !asFree ? 1 : 0,
+          };
+        },
+        {
+          category: 'power',
+          message: `💍 ${mu.name} (${item.name}) generó Construct "${constructUnit.name}" (0 PV · ${
+            asFree ? 'FREE por keyword' : 'POWER +1 ficha'
+          }).`,
+        }
+      );
+      setOpenConstructPickerId(null);
+      showToast(`💍 Construct generado: ${constructUnit.name} (0 PV)`);
+    } finally {
+      setSpawningConstructId(null);
+    }
   };
 
   // Determine match winner & summary for End-of-Match modal
@@ -1626,7 +2117,7 @@ export function MatchCompanion({ units }: MatchCompanionProps) {
     );
   };
 
-  // Direct click / damage controls with STOP protection, power announcements, KO equipment drop & KO triggers
+  // Direct click / damage controls with STOP protection, power announcements, KO equipment/object drop, Super Strength check & KO triggers
   const setUnitClick = (mu: MatchUnitState, nextClick: number, maxClicks: number) => {
     const cat = unitMap.get(mu.unitId);
     const isKO =
@@ -1637,9 +2128,16 @@ export function MatchCompanion({ units }: MatchCompanionProps) {
     const powersNote =
       !isKO && cat ? describeClickPowersSummary(cat, nextClick, mu.outwittedSlots).join(', ') : '';
     const droppedItems = isKO ? mu.equippedItems ?? [] : [];
+    const dropCheck = shouldAutoDropHeldObjectOnClick(cat, mu, nextClick, isKO);
+    const droppedHeldObj = dropCheck.mustDrop ? mu.heldObject ?? null : null;
+    const heldDropMsg = droppedHeldObj
+      ? dropCheck.reason === 'lost_super_strength'
+        ? ` ⚠️ Perdió Super Fuerza → soltó "${droppedHeldObj.name}" en el mapa.`
+        : ` 📦 Soltó "${droppedHeldObj.name}" en el mapa (disponible para recoger).`
+      : '';
     const dropMsg =
       droppedItems.length > 0
-        ? ` 🎒 Soltó en el mapa: ${droppedItems.map((i) => i.name).join(', ')} (Regla 2026 · disponible para equipar).`
+        ? ` 🎒 Soltó equipo en el mapa: ${droppedItems.map((i) => i.name).join(', ')} (Regla 2026 · disponible para equipar).`
         : '';
     const vpLabel = mu.isGenerated || mu.points === 0 ? '0 PV · generado' : `${mu.points} PV para el rival`;
     const returnedReserve: TeamEquipment[] = droppedItems.map((i) =>
@@ -1647,12 +2145,25 @@ export function MatchCompanion({ units }: MatchCompanionProps) {
     );
 
     mutateMatch(
-      (c1, c2) => {
+      (c1, c2, curObjs) => {
         const ownerIsP1 = c1.units.some((u) => u.instanceId === mu.instanceId);
         const patchUnit = (u: MatchUnitState) =>
           u.instanceId === mu.instanceId
-            ? { ...u, currentClick: nextClick, isKO, equippedItems: isKO ? [] : u.equippedItems }
+            ? {
+                ...u,
+                currentClick: nextClick,
+                isKO,
+                equippedItems: isKO ? [] : u.equippedItems,
+                heldObject: droppedHeldObj ? null : u.heldObject,
+              }
             : u;
+        const nextObjs = droppedHeldObj
+          ? curObjs.map((o) =>
+              o.id === droppedHeldObj.id
+                ? { ...o, status: 'on_map' as const, heldByInstanceId: undefined }
+                : o
+            )
+          : curObjs;
         return {
           p1: {
             ...c1,
@@ -1670,23 +2181,26 @@ export function MatchCompanion({ units }: MatchCompanionProps) {
                 ? [...(c2.teamEquipment ?? []), ...returnedReserve]
                 : c2.teamEquipment,
           },
+          mapObjects: nextObjs,
         };
       },
       {
         category: isKO ? 'ko' : 'damage',
         message: isKO
-          ? `💀 ${mu.name} quedó en KO (${vpLabel}).${dropMsg}`
+          ? `💀 ${mu.name} quedó en KO (${vpLabel}).${dropMsg}${heldDropMsg}`
           : `${mu.name} pasó al clic ${nextClick}${
               powersNote ? ` · Poderes activos: ${powersNote}` : ''
-            }.`,
+            }.${heldDropMsg}`,
       }
     );
     if (becameKO) {
       triggerPostKoEffects(mu);
     }
-    if (!isKO && powersNote && nextClick !== mu.currentClick) {
+    if (droppedHeldObj && dropCheck.reason === 'lost_super_strength') {
+      showToast(`⚠️ ${mu.name} perdió Super Fuerza y soltó ${droppedHeldObj.name} en el mapa`);
+    } else if (!isKO && powersNote && nextClick !== mu.currentClick) {
       showToast(`${mu.name} C${nextClick}: ${powersNote}`);
-    } else if (isKO && dropMsg) {
+    } else if (isKO && (dropMsg || heldDropMsg)) {
       showToast(`💀 ${mu.name} KO · Soltó objeto(s) en el mapa`);
     }
   };
@@ -1707,9 +2221,16 @@ export function MatchCompanion({ units }: MatchCompanionProps) {
       ? describeClickPowersSummary(cat, nextClick, mu.outwittedSlots).join(', ')
       : '';
     const droppedItems = isKO ? mu.equippedItems ?? [] : [];
+    const dropCheck = shouldAutoDropHeldObjectOnClick(cat, mu, nextClick, isKO);
+    const droppedHeldObj = dropCheck.mustDrop ? mu.heldObject ?? null : null;
+    const heldDropMsg = droppedHeldObj
+      ? dropCheck.reason === 'lost_super_strength'
+        ? ` ⚠️ Perdió Super Fuerza → soltó "${droppedHeldObj.name}" en el mapa.`
+        : ` 📦 Soltó "${droppedHeldObj.name}" en el mapa (disponible para recoger).`
+      : '';
     const dropMsg =
       droppedItems.length > 0
-        ? ` 🎒 Soltó en el mapa: ${droppedItems.map((i) => i.name).join(', ')} (Regla 2026 · disponible para equipar).`
+        ? ` 🎒 Soltó equipo en el mapa: ${droppedItems.map((i) => i.name).join(', ')} (Regla 2026 · disponible para equipar).`
         : '';
     const vpText = mu.isGenerated || mu.points === 0 ? '0 PV' : `+${mu.points} PV`;
     const returnedReserve: TeamEquipment[] = droppedItems.map((i) =>
@@ -1717,12 +2238,25 @@ export function MatchCompanion({ units }: MatchCompanionProps) {
     );
 
     mutateMatch(
-      (c1, c2) => {
+      (c1, c2, curObjs) => {
         const ownerIsP1 = c1.units.some((u) => u.instanceId === mu.instanceId);
         const patchUnit = (u: MatchUnitState) =>
           u.instanceId === mu.instanceId
-            ? { ...u, currentClick: nextClick, isKO, equippedItems: isKO ? [] : u.equippedItems }
+            ? {
+                ...u,
+                currentClick: nextClick,
+                isKO,
+                equippedItems: isKO ? [] : u.equippedItems,
+                heldObject: droppedHeldObj ? null : u.heldObject,
+              }
             : u;
+        const nextObjs = droppedHeldObj
+          ? curObjs.map((o) =>
+              o.id === droppedHeldObj.id
+                ? { ...o, status: 'on_map' as const, heldByInstanceId: undefined }
+                : o
+            )
+          : curObjs;
         return {
           p1: {
             ...c1,
@@ -1740,27 +2274,261 @@ export function MatchCompanion({ units }: MatchCompanionProps) {
                 ? [...(c2.teamEquipment ?? []), ...returnedReserve]
                 : c2.teamEquipment,
           },
+          mapObjects: nextObjs,
         };
       },
       {
         category: isKO ? 'ko' : 'damage',
         message: isKO
-          ? `💀 ${mu.name} recibió ${amount} daño${reason ? ` (${reason})` : ''} → ¡KO! (${vpText}).${dropMsg}`
+          ? `💀 ${mu.name} recibió ${amount} daño${reason ? ` (${reason})` : ''} → ¡KO! (${vpText}).${dropMsg}${heldDropMsg}`
           : hitStopClick !== null
-          ? `🛑 ${mu.name} recibió ${amount} daño${reason ? ` (${reason})` : ''} → ¡FRENO EN STOP (Clic ${hitStopClick})! Poderes: ${powersNote}`
-          : `${mu.name} recibió ${amount} daño${reason ? ` (${reason})` : ''} → Clic ${nextClick} · Poderes: ${powersNote}`,
+          ? `🛑 ${mu.name} recibió ${amount} daño${reason ? ` (${reason})` : ''} → ¡FRENO EN STOP (Clic ${hitStopClick})! Poderes: ${powersNote}${heldDropMsg}`
+          : `${mu.name} recibió ${amount} daño${reason ? ` (${reason})` : ''} → Clic ${nextClick} · Poderes: ${powersNote}${heldDropMsg}`,
       }
     );
     if (isKO) {
       triggerPostKoEffects(mu);
     }
-    if (hitStopClick !== null) {
+    if (droppedHeldObj && dropCheck.reason === 'lost_super_strength') {
+      showToast(`⚠️ ${mu.name} perdió Super Fuerza y soltó ${droppedHeldObj.name} en el mapa`);
+    } else if (hitStopClick !== null) {
       showToast(`🛑 ¡STOP clic ${hitStopClick} en ${mu.name}! (${powersNote})`);
     } else if (isKO) {
-      showToast(`💀 ¡${mu.name} KO! (${vpText})${droppedItems.length ? ' · soltó equipo' : ''}`);
+      showToast(`💀 ¡${mu.name} KO! (${vpText})${droppedItems.length || droppedHeldObj ? ' · soltó objeto(s)' : ''}`);
     } else if (powersNote) {
       showToast(`${mu.name} → C${nextClick}: ${powersNote}`);
     }
+  };
+
+  // Map Objects Handlers: Pick up (during Move/Sidestep), Drop/Disarm, Destroy, Consume, Add to Map, Destroy Equipment (KO)
+  const handlePickUpMapObject = (mu: MatchUnitState, objId: string) => {
+    const obj = mapObjects.find((o) => o.id === objId);
+    if (!obj) return;
+    const cat = unitMap.get(mu.unitId);
+    const check = canUnitPickUpMapObject(cat, mu, obj);
+    if (!check.allowed) {
+      showToast(check.reason ?? 'No puede levantar este objeto');
+      return;
+    }
+    const heldCopy: MapObject = { ...obj, status: 'held', heldByInstanceId: mu.instanceId };
+    mutateMatch(
+      (c1, c2, curObjs) => {
+        const patchUnit = (u: MatchUnitState) =>
+          u.instanceId === mu.instanceId ? { ...u, heldObject: heldCopy } : u;
+        return {
+          p1: { ...c1, units: c1.units.map(patchUnit) },
+          p2: { ...c2, units: c2.units.map(patchUnit) },
+          mapObjects: curObjs.map((o) => (o.id === objId ? heldCopy : o)),
+        };
+      },
+      {
+        category: 'action',
+        message: `📦 ${mu.name} agarró "${obj.name}" del mapa (${
+          obj.kind === 'consumable'
+            ? obj.consumeHealClicks
+              ? `Consumible · cura ${obj.consumeHealClicks} clic`
+              : `Consumible · ${obj.consumeBuffNote ?? 'efecto'}`
+            : `+${obj.closeDamageBonus} CLOSE · Arrojar Rango ${obj.throwRange} (${obj.throwDamage} daño)`
+        }).`,
+      }
+    );
+    setPickupPrompt(null);
+    showToast(`📦 ${mu.name} agarró ${obj.name}`);
+  };
+
+  const handleDropOrDestroyHeldObject = (
+    mu: MatchUnitState,
+    mode: 'drop' | 'disarm_drop' | 'destroy' | 'disarm_destroy'
+  ) => {
+    const obj = mu.heldObject;
+    if (!obj) return;
+    const isDestroy = mode === 'destroy' || mode === 'disarm_destroy';
+    if (isDestroy && obj.indestructible && mode === 'destroy') {
+      showToast(
+        `🛡️ "${obj.name}" es INDESTRUCTIBLE (Regla 2026): no se destruye por acciones normales de Destruir (solo usándolo en ataque o por habilidad que lo indique).`
+      );
+      return;
+    }
+    const nextStatus: MapObject['status'] = isDestroy
+      ? obj.turnsIntoDebris
+        ? 'debris'
+        : 'destroyed'
+      : 'on_map';
+
+    mutateMatch(
+      (c1, c2, curObjs) => {
+        const patchUnit = (u: MatchUnitState) =>
+          u.instanceId === mu.instanceId ? { ...u, heldObject: null } : u;
+        return {
+          p1: { ...c1, units: c1.units.map(patchUnit) },
+          p2: { ...c2, units: c2.units.map(patchUnit) },
+          mapObjects: curObjs.map((o) =>
+            o.id === obj.id ? { ...o, status: nextStatus, heldByInstanceId: undefined } : o
+          ),
+        };
+      },
+      {
+        category: 'action',
+        message:
+          mode === 'disarm_destroy'
+            ? `💥 Desarme / Destrucción: "${obj.name}" de ${mu.name} fue DESTRUIDO${
+                obj.turnsIntoDebris ? ' (dejó Escombros / Debris)' : ''
+              }.`
+            : mode === 'destroy'
+            ? `💥 "${obj.name}" que sostenía ${mu.name} fue destruido${
+                obj.turnsIntoDebris ? ' (convertido en Escombros / Debris)' : ''
+              }.`
+            : mode === 'disarm_drop'
+            ? `🫳 Desarme rival: ${mu.name} soltó "${obj.name}" en el mapa (disponible para recoger).`
+            : `📦 ${mu.name} soltó "${obj.name}" en el mapa (disponible para recoger).`,
+      }
+    );
+    showToast(
+      isDestroy
+        ? `💥 ${obj.name} destruido${obj.turnsIntoDebris ? ' → Debris' : ''}`
+        : `📦 ${obj.name} soltado en el mapa`
+    );
+  };
+
+  const handleConsumeHeldObject = (mu: MatchUnitState) => {
+    const obj = mu.heldObject;
+    if (!obj || obj.kind !== 'consumable') return;
+    const cat = unitMap.get(mu.unitId);
+    const nextClick =
+      obj.consumeHealClicks && cat && cat.dial.length > 0
+        ? getPreviousValidClick(cat.dial, mu.currentClick, obj.consumeHealClicks)
+        : mu.currentClick;
+    const appliesBuff = !obj.consumeHealClicks && Boolean(obj.consumeBuffNote);
+    const effectIdBase = `ef-cons-${Date.now()}`;
+
+    mutateMatch(
+      (c1, c2, curObjs) => {
+        const patchUnit = (u: MatchUnitState) => {
+          if (u.instanceId !== mu.instanceId) return u;
+          const curMods = u.modifiers ?? { ...EMPTY_MODIFIERS };
+          const nextMods = appliesBuff
+            ? {
+                ...curMods,
+                attack: Math.min(3, (curMods.attack ?? 0) + 1),
+                damage: Math.min(3, (curMods.damage ?? 0) + 1),
+              }
+            : curMods;
+          const nextTimed = appliesBuff
+            ? [
+                ...(u.timedEffects ?? []),
+                {
+                  id: `${effectIdBase}-a`,
+                  kind: 'perplex' as const,
+                  slot: 'attack' as const,
+                  delta: 1,
+                  expiresOnPlayerId: activePlayerId,
+                },
+                {
+                  id: `${effectIdBase}-d`,
+                  kind: 'perplex' as const,
+                  slot: 'damage' as const,
+                  delta: 1,
+                  expiresOnPlayerId: activePlayerId,
+                },
+              ]
+            : u.timedEffects;
+          return {
+            ...u,
+            currentClick: nextClick,
+            heldObject: null,
+            modifiers: nextMods,
+            timedEffects: nextTimed,
+          };
+        };
+        return {
+          p1: { ...c1, units: c1.units.map(patchUnit) },
+          p2: { ...c2, units: c2.units.map(patchUnit) },
+          mapObjects: curObjs.map((o) =>
+            o.id === obj.id
+              ? { ...o, status: 'destroyed' as const, heldByInstanceId: undefined }
+              : o
+          ),
+        };
+      },
+      {
+        category: 'power',
+        message: `🧪 ${mu.name} consumió "${obj.name}" (${
+          obj.consumeHealClicks
+            ? `curó ${obj.consumeHealClicks} clic → C${nextClick}`
+            : obj.consumeBuffNote ?? 'efecto aplicado'
+        }) y el objeto se destruyó.`,
+      }
+    );
+    showToast(`🧪 ${mu.name} consumió ${obj.name} (destruido)`);
+  };
+
+  const handleAddMapObjectToTable = (preset: MapObjectPreset) => {
+    const newObj: MapObject = {
+      id: `mapobj-${preset.kind}-${Date.now()}-${Math.random().toString(36).slice(2, 5)}`,
+      kind: preset.kind,
+      name: preset.name,
+      description: preset.description,
+      requiresSuperStrength: preset.requiresSuperStrength,
+      closeDamageBonus: preset.closeDamageBonus,
+      throwRange: preset.throwRange,
+      throwDamage: preset.throwDamage,
+      destroyOnUse: preset.destroyOnUse,
+      turnsIntoDebris: preset.turnsIntoDebris,
+      indestructible: preset.indestructible,
+      consumeHealClicks: preset.consumeHealClicks,
+      consumeBuffNote: preset.consumeBuffNote,
+      status: 'on_map',
+    };
+    mutateMatch(
+      (_c1, _c2, curObjs) => ({ mapObjects: [...curObjs, newObj] }),
+      {
+        category: 'system',
+        message: `🗺️ Se colocó "${newObj.name}" en el mapa.`,
+      }
+    );
+    showToast(`🗺️ ${newObj.name} agregado al mapa`);
+  };
+
+  const handleDestroyMapObjectOnMap = (objId: string) => {
+    const obj = mapObjects.find((o) => o.id === objId);
+    if (!obj) return;
+    if (obj.indestructible) {
+      showToast(`🛡️ "${obj.name}" es INDESTRUCTIBLE (no puede destruirse en el mapa).`);
+      return;
+    }
+    const nextStatus: MapObject['status'] = obj.turnsIntoDebris ? 'debris' : 'destroyed';
+    mutateMatch(
+      (_c1, _c2, curObjs) => ({
+        mapObjects: curObjs.map((o) => (o.id === objId ? { ...o, status: nextStatus } : o)),
+      }),
+      {
+        category: 'action',
+        message: `💥 "${obj.name}" fue destruido en el mapa${
+          obj.turnsIntoDebris ? ' (convertido en Escombros / Debris)' : ''
+        }.`,
+      }
+    );
+    showToast(`💥 ${obj.name} destruido${obj.turnsIntoDebris ? ' → Debris' : ''}`);
+  };
+
+  // Enemy Disarm / Destroy Equipment (Unequip · KO — removes equipment from game permanently!)
+  const handleDestroyEquippedItem = (mu: MatchUnitState, itemId: string) => {
+    const target = (mu.equippedItems ?? []).find((i) => i.id === itemId);
+    if (!target) return;
+    updateUnitInAnyPlayer(
+      mu.instanceId,
+      (u) => ({
+        ...u,
+        equippedItems: (u.equippedItems ?? []).filter((i) => i.id !== itemId),
+      }),
+      {
+        log: {
+          category: 'power',
+          message: `💥 Desarme / Destrucción (Unequip · KO): "${target.name}" equipado en ${mu.name} fue destruido y retirado de la partida.`,
+        },
+      }
+    );
+    showToast(`💥 Equipo "${target.name}" destruido (Unequip · KO)`);
   };
 
   // External / Map damage (knockback crash, destroyed terrain, map hazard) with reducer awareness!
@@ -1862,7 +2630,7 @@ export function MatchCompanion({ units }: MatchCompanionProps) {
       }
     );
     showToast(
-      alreadyEquippedCount >= 1
+      alreadyEquippedCount >= 1 && !item.allowMultipleEquip
         ? `⚠️ ${mu.name} equipó ${item.name} (Regla 2026: normalmente 1 equipo a la vez; soltá el anterior si reemplaza)`
         : `🎒 ${mu.name} equipó ${item.name}`
     );
@@ -1914,8 +2682,27 @@ export function MatchCompanion({ units }: MatchCompanionProps) {
       handleRunWillpower(validSelectedUnit);
       return;
     }
+    if (action.id === 'obj-consume') {
+      handleConsumeHeldObject(validSelectedUnit);
+      return;
+    }
     if (action.id.startsWith('eq-wheel:')) {
       handleRollEquipmentWheel(validSelectedUnit, action.id.slice('eq-wheel:'.length));
+      return;
+    }
+    if (action.id.startsWith('eq-swap:')) {
+      const itemId = action.id.slice('eq-swap:'.length);
+      const item = (validSelectedUnit.equippedItems ?? []).find((i) => i.id === itemId);
+      const firstSwap = item?.swapEquipmentOptions?.[0];
+      if (firstSwap) {
+        handleSwapEquippedCard(validSelectedUnit, itemId, firstSwap.id);
+      }
+      return;
+    }
+    if (action.id.startsWith('eq-construct:')) {
+      const itemId = action.id.slice('eq-construct:'.length);
+      setOpenConstructPickerId((cur) => (cur === itemId ? null : itemId));
+      showToast('💍 Elegí qué Construct generar en el panel de Equipamiento Activo arriba');
       return;
     }
     if (action.id.startsWith('eq-beg:')) {
@@ -1937,7 +2724,7 @@ export function MatchCompanion({ units }: MatchCompanionProps) {
       showToast(`🌅 ${action.label} activado`);
       return;
     }
-    if (action.id.startsWith('eq-action:')) {
+    if (action.id.startsWith('eq-action:') && action.requiresTarget === 'none') {
       let rollSummary = '';
       if (action.rollHint === 'coin') {
         const c = flipCoin();
@@ -2123,6 +2910,13 @@ export function MatchCompanion({ units }: MatchCompanionProps) {
           },
         }
       );
+      if (isMovementAction && !validSelectedUnit.heldObject && availableOnMapObjects.length > 0) {
+        setPickupPrompt({
+          unitInstanceId: validSelectedUnit.instanceId,
+          unitName: validSelectedUnit.name,
+          actionLabel: action.label,
+        });
+      }
       showToast(
         leavingStartingArea
           ? `${validSelectedUnit.name}: ${action.label} (salió de zona de inicio)`
@@ -2372,6 +3166,38 @@ export function MatchCompanion({ units }: MatchCompanionProps) {
       return;
     }
 
+    // 6b. Targeted Equipment Action (e.g., Yaka Arrow FREE 1 penetrating damage along a 4-square line!)
+    if (activeAction.id.startsWith('eq-action:')) {
+      const itemId = activeAction.id.slice('eq-action:'.length);
+      const item = (validSelectedUnit.equippedItems ?? []).find((i) => i.id === itemId);
+      const dmg = item?.actionEffect?.dealsDamage ?? 1;
+      const isPen = Boolean(item?.actionEffect?.penetrating);
+      const isFree = item?.actionEffect?.kind === 'FREE';
+      const nextTokens = !isFree
+        ? (Math.min(2, validSelectedUnit.actionTokens + 1) as 0 | 1 | 2)
+        : validSelectedUnit.actionTokens;
+      updateUnitInAnyPlayer(
+        validSelectedUnit.instanceId,
+        (u) => ({
+          ...u,
+          actionTokens: nextTokens,
+          actedThisTurn: !isFree ? true : u.actedThisTurn,
+          usedFreePowersThisTurn: isFree
+            ? Array.from(new Set([...(u.usedFreePowersThisTurn ?? []), activeAction.id]))
+            : u.usedFreePowersThisTurn,
+        }),
+        { actionsUsedDelta: !isFree ? 1 : 0 }
+      );
+      handleApplyExternalDamage(
+        targetUnitState,
+        dmg,
+        isPen ? 'penetrating' : 'normal',
+        `${item?.name ?? 'Equipamiento'} de ${validSelectedUnit.name}`
+      );
+      setActiveAction(null);
+      return;
+    }
+
     // 7. Attack Actions (CLOSE / RANGE / Charge / Running Shot / Flurry / Hypersonic / Pulse Wave / Quake / Incapacitate / Mind Control)
     const attackKind = activeAction.attackKind ?? 'close';
     const defenderCatalog = unitMap.get(targetUnitState.unitId) ?? null;
@@ -2406,9 +3232,19 @@ export function MatchCompanion({ units }: MatchCompanionProps) {
     const totalAttack = effectiveAtk + sum;
     const hit = !isCritMiss && (isCrit || totalAttack >= defCalc.defense);
 
+    const usedHeldObj =
+      (activeAction.id === 'obj-close' || activeAction.id === 'obj-throw') &&
+      validSelectedUnit.heldObject
+        ? validSelectedUnit.heldObject
+        : null;
+
     let baseRawDamage = activeStats.damage + cceBonus + rceBonus;
     let usedBlades = false;
-    if (activeAction.id === 'quake') {
+    if (activeAction.id === 'obj-close' && usedHeldObj) {
+      baseRawDamage = activeStats.damage + cceBonus + usedHeldObj.closeDamageBonus;
+    } else if (activeAction.id === 'obj-throw' && usedHeldObj) {
+      baseRawDamage = usedHeldObj.throwDamage;
+    } else if (activeAction.id === 'quake') {
       baseRawDamage = 2;
     } else if (activeAction.id === 'pulse_wave') {
       baseRawDamage = 1;
@@ -2425,7 +3261,7 @@ export function MatchCompanion({ units }: MatchCompanionProps) {
     }
     const rawDamage = baseRawDamage + (isCrit ? 1 : 0);
 
-    // Assign action token to attacker (unless FREE like Colossal Retaliation!) and track move/starting area
+    // Assign action token to attacker (unless FREE like Colossal Retaliation!), track move/starting area, AND destroy held object if used!
     const attackCostsToken = activeAction.costsActionToken;
     const nextTokens = attackCostsToken
       ? (Math.min(2, validSelectedUnit.actionTokens + 1) as 0 | 1 | 2)
@@ -2435,35 +3271,73 @@ export function MatchCompanion({ units }: MatchCompanionProps) {
       activeAction.id === 'running_shot' ||
       activeAction.id === 'hypersonic_speed' ||
       activeAction.id === 'colossal_retaliation';
-    updateUnitInAnyPlayer(
-      validSelectedUnit.instanceId,
-      (u) => ({
-        ...u,
-        actionTokens: nextTokens,
-        actedThisTurn: attackCostsToken ? true : u.actedThisTurn,
-        colossalStaminaActive: attackCostsToken ? false : u.colossalStaminaActive,
-        movedThisTurn: attackIncludedMove ? true : u.movedThisTurn,
-        leftStartingArea: attackIncludedMove ? true : u.leftStartingArea,
-        usedFreePowersThisTurn: !attackCostsToken
-          ? Array.from(new Set([...(u.usedFreePowersThisTurn ?? []), activeAction.id]))
-          : u.usedFreePowersThisTurn,
-      }),
+    const objDestroyedTag = usedHeldObj
+      ? ` · 💥 "${usedHeldObj.name}" destruido tras el ataque${
+          usedHeldObj.turnsIntoDebris ? ' (dejó Escombros / Debris)' : ''
+        }`
+      : '';
+
+    mutateMatch(
+      (c1, c2, curObjs) => {
+        const patchAtk = (u: MatchUnitState) =>
+          u.instanceId !== validSelectedUnit.instanceId
+            ? u
+            : {
+                ...u,
+                actionTokens: nextTokens,
+                actedThisTurn: attackCostsToken ? true : u.actedThisTurn,
+                colossalStaminaActive: attackCostsToken ? false : u.colossalStaminaActive,
+                movedThisTurn: attackIncludedMove ? true : u.movedThisTurn,
+                leftStartingArea: attackIncludedMove ? true : u.leftStartingArea,
+                heldObject: usedHeldObj ? null : u.heldObject,
+                usedFreePowersThisTurn: !attackCostsToken
+                  ? Array.from(new Set([...(u.usedFreePowersThisTurn ?? []), activeAction.id]))
+                  : u.usedFreePowersThisTurn,
+              };
+        const nextObjs = usedHeldObj
+          ? curObjs.map((o) =>
+              o.id === usedHeldObj.id
+                ? {
+                    ...o,
+                    status: (usedHeldObj.turnsIntoDebris ? 'debris' : 'destroyed') as MapObject['status'],
+                    heldByInstanceId: undefined,
+                  }
+                : o
+            )
+          : curObjs;
+        return {
+          p1: { ...c1, units: c1.units.map(patchAtk) },
+          p2: { ...c2, units: c2.units.map(patchAtk) },
+          mapObjects: nextObjs,
+          actionsUsedDelta: attackCostsToken ? 1 : 0,
+        };
+      },
       {
-        actionsUsedDelta: attackCostsToken ? 1 : 0,
-        log: {
-          category: 'dice',
-          message: `🎲 ${validSelectedUnit.name} (${activeAction.label}) → ${targetUnitState.name}: 2d6 [${d1},${d2}] + ${effectiveAtk} = ${totalAttack} vs Def ${defCalc.defense} → ${
-            isCrit
-              ? `🔥 ¡CRITICAL HIT! (Doble 6 · Impacto automático · ${rawDamage} daño)`
-              : isCritMiss
-              ? '💀 ¡CRITICAL MISS! (Doble 1 · Fallo automático · 1 daño inevitable al atacante)'
-              : hit
-              ? `¡IMPACTO!${d1 === d2 ? ` (Dobles ${d1}-${d2})` : ''} (${rawDamage} daño bruto${usedBlades ? ' vía Blades' : ''})`
-              : `Falló${d1 === d2 ? ` (Dobles ${d1}-${d2})` : ''}`
-          }`,
-        },
+        category: 'dice',
+        message: `🎲 ${validSelectedUnit.name} (${activeAction.label}) → ${targetUnitState.name}: 2d6 [${d1},${d2}] + ${effectiveAtk} = ${totalAttack} vs Def ${defCalc.defense} → ${
+          isCrit
+            ? `🔥 ¡CRITICAL HIT! (Doble 6 · Impacto automático · ${rawDamage} daño)`
+            : isCritMiss
+            ? '💀 ¡CRITICAL MISS! (Doble 1 · Fallo automático · 1 daño inevitable al atacante)'
+            : hit
+            ? `¡IMPACTO!${d1 === d2 ? ` (Dobles ${d1}-${d2})` : ''} (${rawDamage} daño bruto${usedBlades ? ' vía Blades' : ''})`
+            : `Falló${d1 === d2 ? ` (Dobles ${d1}-${d2})` : ''}`
+        }${objDestroyedTag}`,
       }
     );
+
+    if (
+      attackIncludedMove &&
+      !validSelectedUnit.heldObject &&
+      !usedHeldObj &&
+      availableOnMapObjects.length > 0
+    ) {
+      setPickupPrompt({
+        unitInstanceId: validSelectedUnit.instanceId,
+        unitName: validSelectedUnit.name,
+        actionLabel: activeAction.label,
+      });
+    }
 
     if (isCrit) {
       if (soundEnabled) playAlertBeep(false);
@@ -2767,6 +3641,12 @@ export function MatchCompanion({ units }: MatchCompanionProps) {
             ? `${clearResult.clearedCount} figura(s) limpiada(s) (${clearResult.clearedNames.join(', ')})`
             : 'ninguna figura limpiada'
         }.${
+          clearResult.healedOnClear.length > 0
+            ? ` 💎 Curación al limpiar: ${clearResult.healedOnClear
+                .map((h) => `${h.name} +${h.healedClicks} clic(s) → C${h.nextClick}`)
+                .join(', ')}.`
+            : ''
+        }${
           expiredTotal > 0 ? ` ⏱️ Expiraron ${expiredTotal} efecto(s) Outwit/Perplex de ${nextPlayerName}.` : ''
         }${
           nextTurnNum === 3
@@ -3185,13 +4065,20 @@ export function MatchCompanion({ units }: MatchCompanionProps) {
                 <div className="grid grid-cols-1 sm:grid-cols-2 gap-2">
                   {beginningEquipmentTriggers.map(({ mu, item }) => {
                     const key = `eq-beg:${item.id}`;
-                    const used = mu.usedFreePowersThisTurn?.includes(key);
+                    const swapKey = `eq-swap:${item.id}`;
+                    const used =
+                      mu.usedFreePowersThisTurn?.includes(key) ||
+                      mu.usedFreePowersThisTurn?.includes(swapKey);
+                    const faceDownOneShot =
+                      item.cardDeck?.kind === 'one_shot'
+                        ? item.cardDeck.selected.find((c) => !c.faceUp)
+                        : null;
                     return (
                       <div
                         key={`eqbeg-${mu.instanceId}-${item.id}`}
-                        className="p-2.5 rounded-xl bg-surface-900/90 border border-amber-400/50 flex items-center justify-between gap-2.5"
+                        className="p-2.5 rounded-xl bg-surface-900/90 border border-amber-400/50 flex flex-wrap items-center justify-between gap-2.5"
                       >
-                        <div className="flex items-center gap-2 min-w-0">
+                        <div className="flex items-center gap-2 min-w-0 flex-1">
                           <FigureThumbnail
                             src={item.imageUrl || getMatchUnitPhoto(mu)}
                             name={item.name}
@@ -3207,31 +4094,60 @@ export function MatchCompanion({ units }: MatchCompanionProps) {
                             </p>
                           </div>
                         </div>
-                        <button
-                          type="button"
-                          disabled={used}
-                          onClick={() => {
-                            updateUnitInAnyPlayer(
-                              mu.instanceId,
-                              (u) => ({
-                                ...u,
-                                usedFreePowersThisTurn: Array.from(
-                                  new Set([...(u.usedFreePowersThisTurn ?? []), key])
-                                ),
-                              }),
-                              {
-                                log: {
-                                  category: 'power',
-                                  message: `🌅 Inicio de turno · ${mu.name} (${item.name}): ${item.beginningTrigger}`,
-                                },
-                              }
-                            );
-                            showToast(`🌅 ${item.name} activado en Inicio de Turno`);
-                          }}
-                          className="px-3 py-1.5 rounded-xl bg-amber-500 hover:bg-amber-400 disabled:opacity-45 text-slate-950 text-xs font-black shrink-0"
-                        >
-                          {used ? 'Listo ✓' : 'Activar'}
-                        </button>
+                        {item.swapEquipmentOptions && item.swapEquipmentOptions.length > 0 ? (
+                          <div className="flex flex-wrap gap-1 shrink-0">
+                            {item.swapEquipmentOptions.map((opt) => (
+                              <button
+                                key={`p1-swap-${opt.id}`}
+                                type="button"
+                                disabled={used || swappingEqId === opt.id}
+                                onClick={() => handleSwapEquippedCard(mu, item.id, opt.id)}
+                                className="px-2.5 py-1.5 rounded-xl bg-cyan-500/20 hover:bg-cyan-500 hover:text-slate-950 disabled:opacity-45 border border-cyan-400/60 text-cyan-200 text-[11px] font-black"
+                              >
+                                {swappingEqId === opt.id
+                                  ? '...'
+                                  : `🔄 ${opt.unitCode || opt.name}`}
+                              </button>
+                            ))}
+                          </div>
+                        ) : faceDownOneShot ? (
+                          <button
+                            type="button"
+                            disabled={used}
+                            onClick={() =>
+                              handleFlipEquipmentCard(mu, item.id, faceDownOneShot.id, true)
+                            }
+                            className="px-3 py-1.5 rounded-xl bg-amber-500 hover:bg-amber-400 disabled:opacity-45 text-slate-950 text-xs font-black shrink-0"
+                          >
+                            {used ? 'Listo ✓' : `🌅 Voltear ${faceDownOneShot.name}`}
+                          </button>
+                        ) : (
+                          <button
+                            type="button"
+                            disabled={used}
+                            onClick={() => {
+                              updateUnitInAnyPlayer(
+                                mu.instanceId,
+                                (u) => ({
+                                  ...u,
+                                  usedFreePowersThisTurn: Array.from(
+                                    new Set([...(u.usedFreePowersThisTurn ?? []), key])
+                                  ),
+                                }),
+                                {
+                                  log: {
+                                    category: 'power',
+                                    message: `🌅 Inicio de turno · ${mu.name} (${item.name}): ${item.beginningTrigger}`,
+                                  },
+                                }
+                              );
+                              showToast(`🌅 ${item.name} activado en Inicio de Turno`);
+                            }}
+                            className="px-3 py-1.5 rounded-xl bg-amber-500 hover:bg-amber-400 disabled:opacity-45 text-slate-950 text-xs font-black shrink-0"
+                          >
+                            {used ? 'Listo ✓' : 'Activar'}
+                          </button>
+                        )}
                       </div>
                     );
                   })}
@@ -3774,6 +4690,11 @@ export function MatchCompanion({ units }: MatchCompanionProps) {
                                   {mu.actedThisTurn && (
                                     <span className="text-[10px] font-sans font-bold text-amber-300">
                                       · Actuó
+                                    </span>
+                                  )}
+                                  {mu.heldObject && (
+                                    <span className="text-[10px] font-sans font-bold text-sky-300">
+                                      · 📦 {mu.heldObject.name}
                                     </span>
                                   )}
                                 </p>
@@ -4443,52 +5364,112 @@ export function MatchCompanion({ units }: MatchCompanionProps) {
                     {pendingAttack.hit && !pendingAttack.evaded && (() => {
                       const atkUnit = allUnitsFlat.find((u) => u.instanceId === pendingAttack.attackerId);
                       const defUnit = allUnitsFlat.find((u) => u.instanceId === pendingAttack.defenderId);
-                      const onHitItems = (atkUnit?.equippedItems ?? []).filter((eq) =>
-                        Boolean(eq.onHitEffect)
+                      const onHitItems = (atkUnit?.equippedItems ?? []).filter(
+                        (eq) =>
+                          Boolean(eq.onHitEffect) || eq.cardDeck?.kind === 'trick_arrow'
                       );
-                      if (onHitItems.length === 0) return null;
+                      const rollSum = pendingAttack.dice[0] + pendingAttack.dice[1];
+                      const atkOwnerPlayer = p1.units.some((u) => u.instanceId === pendingAttack.attackerId)
+                        ? p1
+                        : p2;
+                      const sidelineGems = (atkOwnerPlayer.teamEquipment ?? []).filter(
+                        (teq) => teq.sidelineEquipMinRoll && rollSum >= teq.sidelineEquipMinRoll
+                      );
+                      if (onHitItems.length === 0 && sidelineGems.length === 0) return null;
                       return (
-                        <div className="w-full p-2.5 rounded-xl bg-amber-950/35 border border-amber-400/50 space-y-1.5 text-xs">
-                          <p className="font-black text-amber-200 text-[11px] uppercase">
-                            🎒 Efecto al Impactar de Equipamiento ({pendingAttack.attackerName}):
-                          </p>
-                          {onHitItems.map((eq) => {
-                            const givesToken = /action token|ficha de acci[oó]n/i.test(
-                              eq.onHitEffect ?? ''
-                            );
-                            return (
-                              <div
-                                key={`onhit-${eq.id}`}
-                                className="flex flex-wrap items-center justify-between gap-2"
-                              >
-                                <span className="text-[11px] text-amber-100 leading-snug flex-1">
-                                  <strong>{eq.name}:</strong> {eq.onHitEffect}
-                                </span>
-                                {givesToken && defUnit && !defUnit.isKO && defUnit.actionTokens < 2 && (
+                        <div className="w-full p-2.5 rounded-xl bg-amber-950/35 border border-amber-400/50 space-y-2 text-xs">
+                          {onHitItems.length > 0 && (
+                            <div className="space-y-1.5">
+                              <p className="font-black text-amber-200 text-[11px] uppercase">
+                                🎒 Efecto al Impactar de Equipamiento ({pendingAttack.attackerName}):
+                              </p>
+                              {onHitItems.map((eq) => {
+                                const givesToken = /action token|ficha de acci[oó]n/i.test(
+                                  eq.onHitEffect ?? ''
+                                );
+                                const faceDownArrows =
+                                  eq.cardDeck?.kind === 'trick_arrow'
+                                    ? eq.cardDeck.selected.filter((c) => !c.faceUp)
+                                    : [];
+                                const arrowUsedThisTurn = Boolean(
+                                  atkUnit?.usedFreePowersThisTurn?.includes(`eq-arrow:${eq.id}`)
+                                );
+                                return (
+                                  <div key={`onhit-${eq.id}`} className="space-y-1.5">
+                                    <div className="flex flex-wrap items-center justify-between gap-2">
+                                      <span className="text-[11px] text-amber-100 leading-snug flex-1">
+                                        <strong>{eq.name}:</strong> {eq.onHitEffect}
+                                      </span>
+                                      {givesToken && defUnit && !defUnit.isKO && defUnit.actionTokens < 2 && (
+                                        <button
+                                          type="button"
+                                          onClick={() => {
+                                            const nextT = Math.min(2, defUnit.actionTokens + 1) as 0 | 1 | 2;
+                                            updateUnitInAnyPlayer(
+                                              defUnit.instanceId,
+                                              (u) => ({ ...u, actionTokens: nextT }),
+                                              {
+                                                log: {
+                                                  category: 'token',
+                                                  message: `🎒 ${eq.name} (${pendingAttack.attackerName} → ${defUnit.name}): colocó +1 ficha de acción al impactar (ahora ${nextT}).`,
+                                                },
+                                              }
+                                            );
+                                            showToast(`🎒 ${eq.name}: +1 ficha a ${defUnit.name}`);
+                                          }}
+                                          className="px-2.5 py-1 rounded-lg bg-amber-500 hover:bg-amber-400 text-slate-950 font-black text-[11px] shrink-0"
+                                        >
+                                          +1 ficha a {defUnit.name}
+                                        </button>
+                                      )}
+                                    </div>
+                                    {/* Trick Arrow ON REVEAL 1-click flip right on hit! */}
+                                    {faceDownArrows.length > 0 && atkUnit && (
+                                      <div className="flex flex-wrap gap-1.5">
+                                        {faceDownArrows.map((arrow) => (
+                                          <button
+                                            key={`hit-arrow-${arrow.id}`}
+                                            type="button"
+                                            disabled={arrowUsedThisTurn}
+                                            onClick={() =>
+                                              handleFlipEquipmentCard(atkUnit, eq.id, arrow.id, true)
+                                            }
+                                            title={arrow.description}
+                                            className="px-2.5 py-1 rounded-lg bg-amber-500 hover:bg-amber-400 disabled:opacity-45 text-slate-950 font-black text-[11px]"
+                                          >
+                                            {arrowUsedThisTurn
+                                              ? '🏹 Ya revelaste 1 flecha este turno'
+                                              : `🏹 Revelar: ${arrow.name}`}
+                                          </button>
+                                        ))}
+                                      </div>
+                                    )}
+                                  </div>
+                                );
+                              })}
+                            </div>
+                          )}
+
+                          {/* Infinity Quest (SIDELINE ACTIVE): attack roll >= 10 -> equip Infinity Gem from Sideline! */}
+                          {sidelineGems.length > 0 && atkUnit && !atkUnit.isKO && (
+                            <div className="pt-1.5 border-t border-purple-400/30 space-y-1.5">
+                              <p className="font-black text-purple-200 text-[11px] uppercase">
+                                💎 Infinity Quest (SIDELINE ACTIVE · Tirada {rollSum} ≥ 10):
+                              </p>
+                              <div className="flex flex-wrap gap-1.5">
+                                {sidelineGems.map((gem) => (
                                   <button
+                                    key={`iq-${gem.id}`}
                                     type="button"
-                                    onClick={() => {
-                                      const nextT = Math.min(2, defUnit.actionTokens + 1) as 0 | 1 | 2;
-                                      updateUnitInAnyPlayer(
-                                        defUnit.instanceId,
-                                        (u) => ({ ...u, actionTokens: nextT }),
-                                        {
-                                          log: {
-                                            category: 'token',
-                                            message: `🎒 ${eq.name} (${pendingAttack.attackerName} → ${defUnit.name}): colocó +1 ficha de acción al impactar (ahora ${nextT}).`,
-                                          },
-                                        }
-                                      );
-                                      showToast(`🎒 ${eq.name}: +1 ficha a ${defUnit.name}`);
-                                    }}
-                                    className="px-2.5 py-1 rounded-lg bg-amber-500 hover:bg-amber-400 text-slate-950 font-black text-[11px] shrink-0"
+                                    onClick={() => handleEquipFromTeamReserve(atkUnit, gem, 'free')}
+                                    className="px-2.5 py-1 rounded-lg bg-purple-500 hover:bg-purple-400 text-white font-black text-[11px]"
                                   >
-                                    +1 ficha a {defUnit.name}
+                                    💎 Equipar {gem.name} a {atkUnit.name} (Sin ficha)
                                   </button>
-                                )}
+                                ))}
                               </div>
-                            );
-                          })}
+                            </div>
+                          )}
                         </div>
                       );
                     })()}
@@ -4506,6 +5487,146 @@ export function MatchCompanion({ units }: MatchCompanionProps) {
                   </div>
                 </div>
               )}
+
+              {/* Post-Movement Map Object Pickup Prompt (after MOVE / Sidestep / Phasing / Charge / Hypersonic!) */}
+              {pickupPrompt && (() => {
+                const movedUnit = allUnitsFlat.find(
+                  (u) => u.instanceId === pickupPrompt.unitInstanceId
+                );
+                if (!movedUnit || movedUnit.isKO || movedUnit.heldObject || availableOnMapObjects.length === 0) {
+                  return null;
+                }
+                const movedCat = unitMap.get(movedUnit.unitId);
+                const hasSS = unitHasSuperStrength(movedCat, movedUnit);
+                return (
+                  <div className="bg-sky-950/50 border border-sky-400/60 rounded-2xl p-3.5 space-y-2.5 text-xs">
+                    <div className="flex items-start justify-between gap-2">
+                      <div>
+                        <p className="font-black text-sky-200">
+                          🏃 {movedUnit.name} se movió ({pickupPrompt.actionLabel}) — ¿Pasó por encima o adyacente a un objeto del mapa?
+                        </p>
+                        <p className="text-[11px] text-slate-300">
+                          Regla 2026: 1 vez por movimiento podés recoger 1 objeto del mapa{hasSS ? ' (tiene Super Fuerza: puede levantar Objetos Pesados y Terreno)' : ' (sin Super Fuerza: solo Objetos Ligeros y Consumibles)'}.
+                        </p>
+                      </div>
+                      <button
+                        type="button"
+                        onClick={() => setPickupPrompt(null)}
+                        className="px-2 py-1 rounded-lg bg-surface-900 border border-surface-700 text-slate-300 hover:text-white text-[11px] font-bold shrink-0"
+                      >
+                        Omitir
+                      </button>
+                    </div>
+                    <div className="flex flex-wrap gap-1.5">
+                      {availableOnMapObjects.map((obj) => {
+                        const check = canUnitPickUpMapObject(movedCat, movedUnit, obj);
+                        const badge = getMapObjectKindBadge(obj.kind);
+                        return (
+                          <button
+                            key={`pick-${obj.id}`}
+                            type="button"
+                            disabled={!check.allowed}
+                            onClick={() => handlePickUpMapObject(movedUnit, obj.id)}
+                            title={check.reason ?? obj.description}
+                            className={`px-2.5 py-1.5 rounded-xl border text-[11px] font-black transition ${
+                              check.allowed
+                                ? 'bg-sky-500/20 hover:bg-sky-500 hover:text-slate-950 border-sky-400/60 text-sky-100'
+                                : 'bg-surface-900/60 border-surface-800 text-slate-500 cursor-not-allowed'
+                            }`}
+                          >
+                            {badge.icon} Agarrar {obj.name}
+                            {!check.allowed && obj.requiresSuperStrength ? ' 🔒 (Super Fuerza)' : ''}
+                          </button>
+                        );
+                      })}
+                    </div>
+                  </div>
+                );
+              })()}
+
+              {/* Held Map Object Card (visible for active figure AND opponent figures so Disarm/Destroy is 1 click!) */}
+              {validSelectedUnit.heldObject && (() => {
+                const held = validSelectedUnit.heldObject!;
+                const badge = getMapObjectKindBadge(held.kind);
+                return (
+                  <div className="bg-surface-900 border border-sky-500/50 rounded-2xl p-4 space-y-2.5 text-xs">
+                    <div className="flex flex-wrap items-center justify-between gap-2">
+                      <div className="flex flex-wrap items-center gap-1.5">
+                        <h3 className="text-xs font-black uppercase tracking-wider text-sky-300 flex items-center gap-1.5">
+                          <Package className="w-4 h-4" /> Objeto del Mapa en Mano: {held.name}
+                        </h3>
+                        <span className={`px-1.5 py-0.5 rounded border text-[10px] font-bold ${badge.colorClass}`}>
+                          {badge.icon} {badge.label}
+                        </span>
+                        {held.indestructible && (
+                          <span className="px-1.5 py-0.5 rounded bg-indigo-500/20 border border-indigo-400/50 text-indigo-200 text-[10px] font-bold">
+                            🛡️ Indestructible
+                          </span>
+                        )}
+                      </div>
+                      <div className="flex flex-wrap gap-1.5">
+                        {held.kind === 'consumable' && isSelectedOwnedByActivePlayer && currentPhase === 'actions' && !validSelectedUnit.isKO && (
+                          <button
+                            type="button"
+                            onClick={() => handleConsumeHeldObject(validSelectedUnit)}
+                            className="px-2.5 py-1 rounded-lg bg-emerald-500 hover:bg-emerald-400 text-slate-950 font-black text-[11px]"
+                          >
+                            🧪 Consumir (FREE)
+                          </button>
+                        )}
+                        <button
+                          type="button"
+                          onClick={() =>
+                            handleDropOrDestroyHeldObject(
+                              validSelectedUnit,
+                              isSelectedOwnedByActivePlayer ? 'drop' : 'disarm_drop'
+                            )
+                          }
+                          className="px-2.5 py-1 rounded-lg bg-amber-500/20 hover:bg-amber-500 hover:text-slate-950 border border-amber-400/50 text-amber-200 font-black text-[11px]"
+                          title="El objeto vuelve a quedar disponible en el mapa"
+                        >
+                          {isSelectedOwnedByActivePlayer ? '📦 Soltar al mapa' : '🫳 Desarmar (al mapa)'}
+                        </button>
+                        <button
+                          type="button"
+                          onClick={() =>
+                            handleDropOrDestroyHeldObject(
+                              validSelectedUnit,
+                              isSelectedOwnedByActivePlayer ? 'destroy' : 'disarm_destroy'
+                            )
+                          }
+                          className="px-2.5 py-1 rounded-lg bg-rose-500/20 hover:bg-rose-500 hover:text-white border border-rose-400/50 text-rose-200 font-black text-[11px]"
+                          title={
+                            held.turnsIntoDebris
+                              ? 'Destruye el marcador y deja Escombros (Debris)'
+                              : 'Destruye el objeto y lo retira de la partida'
+                          }
+                        >
+                          💥 Destruir{held.turnsIntoDebris ? ' (→ Debris)' : ''}
+                        </button>
+                      </div>
+                    </div>
+                    <p className="text-[11px] text-slate-300 leading-snug">{held.description}</p>
+                    <div className="flex flex-wrap gap-1.5 text-[10px] font-mono">
+                      {held.closeDamageBonus > 0 && (
+                        <span className="px-2 py-0.5 rounded bg-surface-950 border border-sky-500/35 text-sky-200 font-bold">
+                          ⚔️ CLOSE: +{held.closeDamageBonus} DAÑ (se destruye al usar)
+                        </span>
+                      )}
+                      {held.throwRange > 0 && (
+                        <span className="px-2 py-0.5 rounded bg-surface-950 border border-sky-500/35 text-sky-200 font-bold">
+                          🎯 ARROJAR: Rango {held.throwRange} · {held.throwDamage} DAÑ (se destruye)
+                        </span>
+                      )}
+                      {held.requiresSuperStrength && (
+                        <span className="px-2 py-0.5 rounded bg-surface-950 border border-orange-500/35 text-orange-200 font-bold">
+                          ⚠️ Si pierde Super Fuerza o cae KO → cae al mapa automáticamente
+                        </span>
+                      )}
+                    </div>
+                  </div>
+                );
+              })()}
 
               {/* Size Rules Card for Giant / Colossal / Tiny Figures (Great Size, Giant Reach, Willpower 3-6, Colossal Stamina!) */}
               {selectedSizeProfile && selectedSizeProfile.size !== 'standard' && (
@@ -4627,32 +5748,62 @@ export function MatchCompanion({ units }: MatchCompanionProps) {
                               </div>
                             </div>
 
-                            {eq.hasWheelRoll && eq.modes && eq.modes.length >= 2 && (
+                            <div className="flex flex-wrap items-center gap-1.5 shrink-0">
+                              {eq.hasWheelRoll && eq.modes && eq.modes.length >= 2 && (
+                                <button
+                                  type="button"
+                                  disabled={!canRollWheel}
+                                  onClick={() => handleRollEquipmentWheel(validSelectedUnit, eq.id)}
+                                  className="px-3 py-1.5 rounded-xl bg-amber-500 hover:bg-amber-400 disabled:opacity-40 text-slate-950 font-black text-[11px]"
+                                  title={
+                                    !isSelectedOwnedByActivePlayer
+                                      ? 'Solo en el turno de este jugador'
+                                      : currentPhase !== 'actions'
+                                      ? 'Solo en Fase 2 (Acciones)'
+                                      : wheelUsed
+                                      ? 'Ya activaste este efecto este turno'
+                                      : eq.wheelType === 'd6_random'
+                                      ? 'Acción FREE: tirar 1d6 (1–5 activa efecto; 6 elegís cualquiera)'
+                                      : 'Acción FREE: tirar 1d6 y girar la rueda en sentido horario'
+                                  }
+                                >
+                                  {wheelUsed
+                                    ? eq.wheelType === 'd6_random'
+                                      ? '🎲 Tirado ✓'
+                                      : '🎡 Girado ✓'
+                                    : eq.wheelType === 'd6_random'
+                                    ? '🎲 Tirar (FREE · 1d6)'
+                                    : '🎡 Girar (FREE · 1d6)'}
+                                </button>
+                              )}
                               <button
                                 type="button"
-                                disabled={!canRollWheel}
-                                onClick={() => handleRollEquipmentWheel(validSelectedUnit, eq.id)}
-                                className="px-3 py-1.5 rounded-xl bg-amber-500 hover:bg-amber-400 disabled:opacity-40 text-slate-950 font-black text-[11px] shrink-0"
-                                title={
-                                  !isSelectedOwnedByActivePlayer
-                                    ? 'Solo en el turno de este jugador'
-                                    : currentPhase !== 'actions'
-                                    ? 'Solo en Fase 2 (Acciones)'
-                                    : wheelUsed
-                                    ? 'Ya giraste este equipamiento este turno'
-                                    : 'Acción FREE: tirar 1d6 y girar la rueda en sentido horario'
-                                }
+                                onClick={() => handleUnequipItem(validSelectedUnit, eq.id)}
+                                className="px-2 py-1 rounded-lg bg-surface-950 hover:bg-amber-500/25 border border-amber-500/40 text-amber-200 text-[10px] font-bold"
+                                title="Unequip (Drop): desarma/suelta este equipo y lo deja en el mapa para que cualquiera lo levante"
                               >
-                                {wheelUsed ? '🎡 Girado ✓' : '🎡 Girar (FREE · 1d6)'}
+                                {isSelectedOwnedByActivePlayer ? '📦 Soltar' : '🫳 Desarmar (Drop)'}
                               </button>
-                            )}
+                              <button
+                                type="button"
+                                onClick={() => handleDestroyEquippedItem(validSelectedUnit, eq.id)}
+                                className="px-2 py-1 rounded-lg bg-surface-950 hover:bg-rose-600/35 border border-rose-500/40 text-rose-300 text-[10px] font-bold"
+                                title="Unequip (KO): destruye este equipamiento y lo retira de la partida"
+                              >
+                                💥 Destruir
+                              </button>
+                            </div>
                           </div>
 
-                          {/* Multi-Mode Wheel Selector (e.g., Utility Belt BTU: Smoke Grenades / Handcuffs / Grapnel Gun / Batarangs / Disguise Kit / First Aid Kit) */}
+                          {/* Multi-Mode Selector: Utility Belt BTU (wheel), Peacemaker's Helmet (d6), Batcycle/Motorcycle/Pegasus (dial clicks!) */}
                           {eq.modes && eq.modes.length >= 2 && (
                             <div className="space-y-1.5 pt-1 border-t border-amber-500/20">
                               <p className="text-[10px] font-bold text-amber-200/90 uppercase">
-                                Modo seleccionado (tocá cualquier opción para ajustarla manualmente según tu tirada/keyword):
+                                {eq.wheelType === 'dial'
+                                  ? '🎛️ Dial del equipamiento (elegí el clic activo al equipar):'
+                                  : eq.wheelType === 'd6_random'
+                                  ? '🎲 Efecto activo hasta tu próximo turno (tocá cualquiera si sacaste 6):'
+                                  : '🎡 Modo seleccionado (tocá cualquier opción según tu tirada/keyword):'}
                               </p>
                               <div className="grid grid-cols-2 sm:grid-cols-3 gap-1.5">
                                 {eq.modes.map((mode, idx) => {
@@ -4672,10 +5823,21 @@ export function MatchCompanion({ units }: MatchCompanionProps) {
                                       }`}
                                     >
                                       <p className="text-[11px] font-black truncate">
-                                        {idx + 1}. {mode.name} {isSel ? '✓' : ''}
+                                        {eq.wheelType === 'd6_random' || eq.wheelType === 'dial'
+                                          ? mode.name
+                                          : `${idx + 1}. ${mode.name}`}{' '}
+                                        {isSel ? '✓' : ''}
                                       </p>
                                       <p className="text-[9px] text-slate-400 truncate">
-                                        {mode.grantedPowers.length > 0
+                                        {formatItemModifiers(mode.modifiers)
+                                          ? `${formatItemModifiers(mode.modifiers)}${
+                                              mode.grantedPowers.length > 0
+                                                ? ` · ${mode.grantedPowers
+                                                    .map((pid) => PAC_BY_ID[pid]?.name_es.split(' (')[0] ?? pid)
+                                                    .join(' + ')}`
+                                                : ''
+                                            }`
+                                          : mode.grantedPowers.length > 0
                                           ? mode.grantedPowers
                                               .map((pid) => PAC_BY_ID[pid]?.name_es.split(' (')[0] ?? pid)
                                               .join(' + ')
@@ -4696,7 +5858,308 @@ export function MatchCompanion({ units }: MatchCompanionProps) {
                             </div>
                           )}
 
-                          {!eq.modes && eq.effect && (
+                          {/* Trick Arrow Deck (mot007/msnp015/mvx: 3 face-down cards -> flip ON REVEAL!) & Utility Belt FFGC One-Shot Deck! */}
+                          {eq.cardDeck && (
+                            <div className="space-y-2 pt-1.5 border-t border-amber-500/20">
+                              <div className="flex flex-wrap items-center justify-between gap-2">
+                                <p className="text-[10px] font-black text-amber-200 uppercase">
+                                  {eq.cardDeck.kind === 'trick_arrow'
+                                    ? `🏹 Mazo Trick Arrow (${eq.cardDeck.selected.length}/${eq.cardDeck.maxCards} cargadas · 1 revelación por turno al impactar):`
+                                    : `📜 Utility Belt One-Shot (${eq.cardDeck.selected[0]?.faceUp ? 'Boca arriba · Lista' : 'Boca abajo · Voltear en Fase 1'}):`}
+                                </p>
+                                <button
+                                  type="button"
+                                  onClick={() =>
+                                    setOpenDeckPickerId((cur) => (cur === eq.id ? null : eq.id))
+                                  }
+                                  className="px-2 py-0.5 rounded-lg bg-surface-950 hover:bg-amber-500/20 border border-amber-400/50 text-amber-200 text-[10px] font-black"
+                                >
+                                  {openDeckPickerId === eq.id
+                                    ? 'Cerrar catálogo ▲'
+                                    : `🔄 Cambiar cartas (${eq.cardDeck.pool.length} disp.)`}
+                                </button>
+                              </div>
+
+                              <div className="space-y-1.5">
+                                {eq.cardDeck.selected.map((card) => {
+                                  const arrowUsed =
+                                    eq.cardDeck!.kind === 'trick_arrow' &&
+                                    Boolean(
+                                      validSelectedUnit.usedFreePowersThisTurn?.includes(
+                                        `eq-arrow:${eq.id}`
+                                      )
+                                    );
+                                  return (
+                                    <div
+                                      key={`sel-card-${card.id}`}
+                                      className={`p-2 rounded-lg border flex flex-wrap items-start justify-between gap-2 ${
+                                        card.faceUp
+                                          ? 'bg-emerald-950/30 border-emerald-400/50'
+                                          : 'bg-surface-950/85 border-amber-500/35'
+                                      }`}
+                                    >
+                                      <div className="min-w-0 flex-1 space-y-0.5">
+                                        <p className="font-black text-[11px] text-white flex items-center gap-1.5">
+                                          <span>
+                                            {eq.cardDeck!.kind === 'trick_arrow'
+                                              ? card.faceUp
+                                                ? '🏹'
+                                                : '🎴'
+                                              : card.faceUp
+                                              ? '📜'
+                                              : '🔒'}
+                                          </span>
+                                          <span>{card.name}</span>
+                                          <span
+                                            className={`px-1.5 py-0.5 rounded text-[9px] font-mono ${
+                                              card.faceUp
+                                                ? 'bg-emerald-500/20 text-emerald-200'
+                                                : 'bg-amber-500/20 text-amber-200'
+                                            }`}
+                                          >
+                                            {eq.cardDeck!.kind === 'trick_arrow'
+                                              ? card.faceUp
+                                                ? 'REVELADA'
+                                                : 'BOCA ABAJO'
+                                              : card.faceUp
+                                              ? 'BOCA ARRIBA'
+                                              : 'BOCA ABAJO'}
+                                          </span>
+                                        </p>
+                                        <p className="text-[11px] text-slate-300 leading-snug">
+                                          {card.description}
+                                        </p>
+                                      </div>
+                                      <button
+                                        type="button"
+                                        disabled={
+                                          validSelectedUnit.isKO ||
+                                          (eq.cardDeck!.kind === 'trick_arrow' &&
+                                            !card.faceUp &&
+                                            arrowUsed)
+                                        }
+                                        onClick={() =>
+                                          handleFlipEquipmentCard(
+                                            validSelectedUnit,
+                                            eq.id,
+                                            card.id
+                                          )
+                                        }
+                                        className={`px-2.5 py-1 rounded-lg font-black text-[10px] shrink-0 disabled:opacity-40 ${
+                                          eq.cardDeck!.kind === 'trick_arrow'
+                                            ? card.faceUp
+                                              ? 'bg-surface-800 text-slate-300 hover:bg-surface-700'
+                                              : 'bg-amber-500 hover:bg-amber-400 text-slate-950'
+                                            : card.faceUp
+                                            ? 'bg-amber-500 hover:bg-amber-400 text-slate-950'
+                                            : 'bg-emerald-500 hover:bg-emerald-400 text-slate-950'
+                                        }`}
+                                      >
+                                        {eq.cardDeck!.kind === 'trick_arrow'
+                                          ? card.faceUp
+                                            ? 'Volver boca abajo'
+                                            : '🏹 Revelar (ON REVEAL)'
+                                          : card.faceUp
+                                          ? 'Usar (Voltear abajo)'
+                                          : '🌅 Voltear arriba'}
+                                      </button>
+                                    </div>
+                                  );
+                                })}
+                              </div>
+
+                              {/* Full Official Pool Switcher (all 16 Trick Arrows or 6 Utility Belt One-Shots!) */}
+                              {openDeckPickerId === eq.id && (
+                                <div className="p-2 rounded-lg bg-surface-950 border border-amber-400/50 space-y-1.5">
+                                  <p className="text-[10px] font-bold text-amber-300">
+                                    Tocá para agregar o quitar cartas (máximo {eq.cardDeck.maxCards}):
+                                  </p>
+                                  <div className="grid grid-cols-1 sm:grid-cols-2 gap-1.5 max-h-56 overflow-y-auto pr-1">
+                                    {eq.cardDeck.pool.map((pCard) => {
+                                      const isSelected = eq.cardDeck!.selected.some(
+                                        (s) => s.id === pCard.id
+                                      );
+                                      return (
+                                        <button
+                                          key={`pool-${pCard.id}`}
+                                          type="button"
+                                          onClick={() =>
+                                            handleToggleDeckCard(
+                                              validSelectedUnit,
+                                              eq.id,
+                                              pCard.id
+                                            )
+                                          }
+                                          className={`p-1.5 rounded-lg border text-left transition ${
+                                            isSelected
+                                              ? 'bg-amber-500/20 border-amber-400 text-white'
+                                              : 'bg-surface-900 border-surface-800 text-slate-300 hover:border-amber-400/40'
+                                          }`}
+                                        >
+                                          <p className="text-[10px] font-black truncate">
+                                            {isSelected ? '✓ ' : '+ '}
+                                            {pCard.name}
+                                          </p>
+                                          <p className="text-[9px] text-slate-400 line-clamp-2 leading-tight">
+                                            {pCard.description}
+                                          </p>
+                                        </button>
+                                      );
+                                    })}
+                                  </div>
+                                </div>
+                              )}
+                            </div>
+                          )}
+
+                          {/* Swappable Equipment (Batarang ffgc026 <-> ffgc536 <-> ffgc538) */}
+                          {eq.swapEquipmentOptions && eq.swapEquipmentOptions.length > 0 && (
+                            <div className="space-y-1.5 pt-1.5 border-t border-cyan-500/25">
+                              <p className="text-[10px] font-black text-cyan-200 uppercase">
+                                🔄 Cambiar versión desde fuera de la partida (
+                                {eq.swapEquipmentTiming === 'beginning'
+                                  ? 'Inicio de turno · Fase 1'
+                                  : 'FREE · Fase 2'}
+                                ):
+                              </p>
+                              <div className="flex flex-wrap gap-1.5">
+                                {eq.swapEquipmentOptions.map((opt) => (
+                                  <button
+                                    key={`eq-sw-${opt.id}`}
+                                    type="button"
+                                    disabled={
+                                      validSelectedUnit.isKO ||
+                                      swappingEqId === opt.id ||
+                                      !isSelectedOwnedByActivePlayer
+                                    }
+                                    onClick={() =>
+                                      handleSwapEquippedCard(validSelectedUnit, eq.id, opt.id)
+                                    }
+                                    title={opt.summary}
+                                    className="px-2.5 py-1.5 rounded-lg bg-cyan-500/15 hover:bg-cyan-500 hover:text-slate-950 disabled:opacity-40 border border-cyan-400/50 text-cyan-100 text-[11px] font-black"
+                                  >
+                                    {swappingEqId === opt.id ? 'Cargando...' : `🔄 ${opt.name}`}
+                                  </button>
+                                ))}
+                              </div>
+                            </div>
+                          )}
+
+                          {/* Lantern Ring Construct Generator (no repeats per game, POWER or FREE!) */}
+                          {eq.constructPool && eq.constructPool.length > 0 && (
+                            <div className="space-y-1.5 pt-1.5 border-t border-emerald-500/25">
+                              <div className="flex flex-wrap items-center justify-between gap-2">
+                                <p className="text-[10px] font-black text-emerald-200 uppercase">
+                                  💍 Constructs del Anillo (
+                                  {eq.constructPool.length - (eq.generatedConstructIds?.length ?? 0)}/
+                                  {eq.constructPool.length} disponibles sin repetir):
+                                </p>
+                                <button
+                                  type="button"
+                                  onClick={() =>
+                                    setOpenConstructPickerId((cur) =>
+                                      cur === eq.id ? null : eq.id
+                                    )
+                                  }
+                                  className="px-2.5 py-1 rounded-lg bg-emerald-500/20 hover:bg-emerald-500 hover:text-slate-950 border border-emerald-400/60 text-emerald-100 text-[10px] font-black"
+                                >
+                                  {openConstructPickerId === eq.id
+                                    ? 'Ocultar Constructs ▲'
+                                    : '✨ Elegir Construct'}
+                                </button>
+                              </div>
+                              {openConstructPickerId === eq.id && (
+                                <div className="grid grid-cols-1 sm:grid-cols-2 gap-1.5 max-h-56 overflow-y-auto pr-1 p-2 rounded-lg bg-surface-950 border border-emerald-500/40">
+                                  {eq.constructPool.map((cons) => {
+                                    const alreadyGen = (eq.generatedConstructIds ?? []).includes(
+                                      cons.id
+                                    );
+                                    return (
+                                      <div
+                                        key={`cons-${cons.id}`}
+                                        className={`p-1.5 rounded-lg border flex items-center justify-between gap-2 ${
+                                          alreadyGen
+                                            ? 'bg-surface-900/40 border-surface-800 opacity-50'
+                                            : 'bg-surface-900 border-emerald-500/30'
+                                        }`}
+                                      >
+                                        <div className="flex items-center gap-1.5 min-w-0">
+                                          {cons.imageUrl && (
+                                            <FigureThumbnail
+                                              src={cons.imageUrl}
+                                              name={cons.name}
+                                              code={cons.unitCode}
+                                              size="xs"
+                                            />
+                                          )}
+                                          <span className="text-[10px] font-bold text-white truncate">
+                                            {cons.name}
+                                          </span>
+                                        </div>
+                                        {alreadyGen ? (
+                                          <span className="text-[9px] font-mono text-slate-400 shrink-0">
+                                            Usado ✓
+                                          </span>
+                                        ) : (
+                                          <div className="flex gap-1 shrink-0">
+                                            <button
+                                              type="button"
+                                              disabled={spawningConstructId === cons.id}
+                                              onClick={() =>
+                                                handleSpawnEquipmentConstruct(
+                                                  validSelectedUnit,
+                                                  eq.id,
+                                                  cons.id,
+                                                  false
+                                                )
+                                              }
+                                              className="px-2 py-0.5 rounded bg-emerald-500 hover:bg-emerald-400 text-slate-950 font-black text-[9px]"
+                                            >
+                                              {spawningConstructId === cons.id ? '...' : 'POWER'}
+                                            </button>
+                                            {eq.constructFreeWithKeyword && (
+                                              <button
+                                                type="button"
+                                                disabled={spawningConstructId === cons.id}
+                                                onClick={() =>
+                                                  handleSpawnEquipmentConstruct(
+                                                    validSelectedUnit,
+                                                    eq.id,
+                                                    cons.id,
+                                                    true
+                                                  )
+                                                }
+                                                title="Si la figura tiene la keyword listada del anillo, se activa como FREE"
+                                                className="px-2 py-0.5 rounded bg-sky-500 hover:bg-sky-400 text-slate-950 font-black text-[9px]"
+                                              >
+                                                FREE
+                                              </button>
+                                            )}
+                                          </div>
+                                        )}
+                                      </div>
+                                    );
+                                  })}
+                                </div>
+                              )}
+                            </div>
+                          )}
+
+                          {/* Conditional Power Boost Reminders (Red Ring penetrating Poison, Sinestro -2 Perplex, Symbiote Black +2 heal, etc.) */}
+                          {eq.powerBoostNotes && eq.powerBoostNotes.length > 0 && (
+                            <div className="space-y-0.5 pt-1 border-t border-amber-500/15">
+                              {eq.powerBoostNotes.map((note, ni) => (
+                                <p
+                                  key={`pbn-${ni}`}
+                                  className="text-[10px] text-amber-200/90 leading-snug"
+                                >
+                                  ✨ {note}
+                                </p>
+                              ))}
+                            </div>
+                          )}
+
+                          {!eq.modes && !eq.cardDeck && eq.effect && (
                             <p className="text-[11px] text-slate-300 whitespace-pre-line break-words leading-snug">
                               {getReadableSpanishText(eq.effect, eq.effect)}
                             </p>
@@ -5538,7 +7001,7 @@ export function MatchCompanion({ units }: MatchCompanionProps) {
                             : 'text-slate-400 hover:text-white'
                         }`}
                       >
-                        🎒 Objetos ({validSelectedUnit.equippedItems?.length ?? 0})
+                        🎒 Objetos ({(validSelectedUnit.equippedItems?.length ?? 0) + (validSelectedUnit.heldObject ? 1 : 0)})
                       </button>
                     </div>
 
@@ -5708,30 +7171,192 @@ export function MatchCompanion({ units }: MatchCompanionProps) {
                     {mapPanelTab === 'equip' && (
                       <div className="space-y-3">
                         <p className="text-[11px] text-slate-400">
-                          <strong className="text-amber-300">Regla 2026:</strong> cualquier figura elegible puede equipar objetos del mapa. Sus bonificadores se suman automáticamente al dial y combate. Al desequipar o caer KO, el objeto queda en el mapa.
+                          <strong className="text-amber-300">Regla 2026:</strong> al moverse o usar <strong>Sidestep</strong>, cualquier figura puede agarrar 1 objeto del mapa (Pesados y Terreno requieren <strong>Super Fuerza</strong>). Al usarlo en ataque o consumirlo se destruye; al caer KO, perder Super Fuerza o ser desarmado, vuelve al mapa o se destruye.
                         </p>
 
-                        {/* Equipment from Team Builder Reserve */}
-                        {((selectedOwner === 'p1' ? p1.teamEquipment : p2.teamEquipment)?.length ??
-                          0) > 0 && (
-                          <div className="p-2.5 rounded-xl bg-indigo-950/30 border border-indigo-400/40 space-y-1.5 text-xs">
-                            <p className="font-black text-indigo-200 text-[11px] uppercase">
-                              🎒 Equipamiento traído del Armador de Equipos (Reserva):
+                        {/* Shared Map Objects Pool (Pick up, Disarm, Destroy, Debris & Add to Map!) */}
+                        <div className="p-2.5 rounded-xl bg-sky-950/25 border border-sky-500/40 space-y-2 text-xs">
+                          <div className="flex flex-wrap items-center justify-between gap-2">
+                            <p className="font-black text-sky-200 text-[11px] uppercase">
+                              🗺️ Objetos en el Mapa ({availableOnMapObjects.length} disponibles ·{' '}
+                              {mapObjects.filter((o) => o.status === 'debris').length} Escombros)
                             </p>
-                            <div className="flex flex-wrap gap-1.5">
-                              {(selectedOwner === 'p1' ? p1.teamEquipment : p2.teamEquipment)!.map(
-                                (teq) => (
-                                  <button
-                                    key={teq.id}
-                                    type="button"
-                                    disabled={validSelectedUnit.isKO}
-                                    onClick={() =>
-                                      handleEquipFromTeamReserve(validSelectedUnit, teq)
-                                    }
-                                    className="px-2.5 py-1.5 rounded-xl bg-indigo-500/20 hover:bg-indigo-500/40 disabled:opacity-40 border border-indigo-400/50 text-indigo-100 font-bold text-[11px]"
+                          </div>
+
+                          <div className="space-y-1.5">
+                            {mapObjects
+                              .filter((o) => o.status !== 'destroyed')
+                              .map((obj) => {
+                                const badge = getMapObjectKindBadge(obj.kind);
+                                const holder = obj.heldByInstanceId
+                                  ? allUnitsFlat.find((u) => u.instanceId === obj.heldByInstanceId)
+                                  : null;
+                                const pickCheck = canUnitPickUpMapObject(
+                                  activeUnitCatalog,
+                                  validSelectedUnit,
+                                  obj
+                                );
+                                return (
+                                  <div
+                                    key={obj.id}
+                                    className={`p-2 rounded-lg border flex flex-wrap items-center justify-between gap-2 ${
+                                      obj.status === 'debris'
+                                        ? 'bg-surface-950/50 border-surface-800 opacity-75'
+                                        : obj.status === 'held'
+                                        ? 'bg-sky-500/10 border-sky-400/40'
+                                        : 'bg-surface-950 border-surface-800'
+                                    }`}
                                   >
-                                    + Equipar {teq.name}
-                                  </button>
+                                    <div className="min-w-0 flex-1">
+                                      <p className="font-bold text-white flex flex-wrap items-center gap-1.5">
+                                        <span>
+                                          {obj.status === 'debris' ? '🪨' : badge.icon} {obj.name}
+                                        </span>
+                                        <span
+                                          className={`px-1.5 py-0.5 rounded border text-[9px] font-bold ${badge.colorClass}`}
+                                        >
+                                          {obj.status === 'debris'
+                                            ? 'Escombros (Terreno Difícil)'
+                                            : badge.label}
+                                        </span>
+                                        {obj.indestructible && (
+                                          <span className="px-1 py-0.5 rounded bg-indigo-500/20 text-indigo-200 text-[9px] font-bold">
+                                            🛡️ Indestructible
+                                          </span>
+                                        )}
+                                      </p>
+                                      <p className="text-[10px] text-slate-400">
+                                        {obj.status === 'held' && holder
+                                          ? `✋ En mano de ${holder.name}`
+                                          : obj.status === 'debris'
+                                          ? 'Destruido → marcador de Escombros (no se puede levantar)'
+                                          : obj.kind === 'consumable'
+                                          ? obj.consumeHealClicks
+                                            ? `Consumible FREE: cura ${obj.consumeHealClicks} clic`
+                                            : `Consumible FREE: ${obj.consumeBuffNote}`
+                                          : `+${obj.closeDamageBonus} DAÑ CLOSE · Arrojar Rango ${obj.throwRange} (${obj.throwDamage} DAÑ)`}
+                                      </p>
+                                    </div>
+
+                                    {obj.status === 'on_map' && (
+                                      <div className="flex items-center gap-1 shrink-0">
+                                        <button
+                                          type="button"
+                                          disabled={!pickCheck.allowed}
+                                          onClick={() =>
+                                            handlePickUpMapObject(validSelectedUnit, obj.id)
+                                          }
+                                          title={pickCheck.reason ?? `Agarrar con ${validSelectedUnit.name}`}
+                                          className="px-2 py-1 rounded-lg bg-sky-500 hover:bg-sky-400 disabled:opacity-40 text-slate-950 font-black text-[10px]"
+                                        >
+                                          ✋ Agarrar
+                                        </button>
+                                        <button
+                                          type="button"
+                                          onClick={() => handleDestroyMapObjectOnMap(obj.id)}
+                                          className="px-2 py-1 rounded-lg bg-surface-900 hover:bg-rose-950 border border-surface-700 text-rose-300 font-bold text-[10px]"
+                                          title="Destruir este objeto en el mapa"
+                                        >
+                                          💥
+                                        </button>
+                                      </div>
+                                    )}
+
+                                    {obj.status === 'held' && holder && (
+                                      <div className="flex items-center gap-1 shrink-0">
+                                        <button
+                                          type="button"
+                                          onClick={() =>
+                                            handleDropOrDestroyHeldObject(holder, 'disarm_drop')
+                                          }
+                                          className="px-2 py-1 rounded-lg bg-amber-500/20 hover:bg-amber-500 hover:text-slate-950 border border-amber-400/50 text-amber-200 font-bold text-[10px]"
+                                        >
+                                          🫳 Desarmar
+                                        </button>
+                                        <button
+                                          type="button"
+                                          onClick={() =>
+                                            handleDropOrDestroyHeldObject(holder, 'disarm_destroy')
+                                          }
+                                          className="px-2 py-1 rounded-lg bg-rose-500/20 hover:bg-rose-500 hover:text-white border border-rose-400/50 text-rose-200 font-bold text-[10px]"
+                                        >
+                                          💥 Destruir
+                                        </button>
+                                      </div>
+                                    )}
+                                  </div>
+                                );
+                              })}
+                          </div>
+
+                          <div className="pt-1 border-t border-sky-500/20 space-y-1">
+                            <p className="text-[10px] font-bold text-slate-400">
+                              + Colocar nuevo objeto/marcador en el mapa:
+                            </p>
+                            <div className="flex flex-wrap gap-1">
+                              {MAP_OBJECT_PRESETS.map((preset) => (
+                                <button
+                                  key={preset.name}
+                                  type="button"
+                                  onClick={() => handleAddMapObjectToTable(preset)}
+                                  className="px-2 py-1 rounded-lg bg-surface-950 hover:bg-sky-500/20 border border-surface-700 hover:border-sky-400/50 text-slate-200 text-[10px] font-bold"
+                                >
+                                  + {getMapObjectKindBadge(preset.kind).icon} {preset.name}
+                                </button>
+                              ))}
+                            </div>
+                          </div>
+                        </div>
+
+                        {/* Equipment dropped on map / Team Builder Reserve (Rule 25.2a: POWER +1 token OR FREE via effect!) */}
+                        {((p1.teamEquipment?.length ?? 0) + (p2.teamEquipment?.length ?? 0)) > 0 && (
+                          <div className="p-2.5 rounded-xl bg-indigo-950/30 border border-indigo-400/40 space-y-2 text-xs">
+                            <p className="font-black text-indigo-200 text-[11px] uppercase">
+                              🎒 Equipamiento en Mapa / Reserva (Regla 25.2a · Equipar cuesta POWER +1 ficha, o FREE si un efecto lo permite):
+                            </p>
+                            <div className="space-y-1.5">
+                              {[...(p1.teamEquipment ?? []), ...(p2.teamEquipment ?? [])].map(
+                                (teq) => (
+                                  <div
+                                    key={teq.id}
+                                    className="p-2 rounded-lg bg-surface-950/80 border border-indigo-500/30 flex flex-wrap items-center justify-between gap-2"
+                                  >
+                                    <span className="font-bold text-indigo-100 text-[11px]">
+                                      🎒 {teq.name}
+                                    </span>
+                                    <div className="flex flex-wrap gap-1.5">
+                                      <button
+                                        type="button"
+                                        disabled={
+                                          validSelectedUnit.isKO ||
+                                          !isSelectedOwnedByActivePlayer ||
+                                          currentPhase !== 'actions' ||
+                                          Boolean(validSelectedUnit.actedThisTurn) ||
+                                          (validSelectedUnit.actionTokens >= 2 &&
+                                            !validSelectedUnit.colossalStaminaActive) ||
+                                          actionsUsed >= actionLimit
+                                        }
+                                        onClick={() =>
+                                          handleEquipFromTeamReserve(validSelectedUnit, teq, 'power')
+                                        }
+                                        className="px-2.5 py-1 rounded-lg bg-indigo-500 hover:bg-indigo-400 disabled:opacity-40 text-white font-black text-[10px]"
+                                        title="Acción POWER estándar (Fase 2 · añade +1 ficha de acción y consume 1 acción del turno)"
+                                      >
+                                        ⚡ Equipar (POWER · +1 ficha)
+                                      </button>
+                                      <button
+                                        type="button"
+                                        disabled={validSelectedUnit.isKO}
+                                        onClick={() =>
+                                          handleEquipFromTeamReserve(validSelectedUnit, teq, 'free')
+                                        }
+                                        className="px-2.5 py-1 rounded-lg bg-emerald-500/20 hover:bg-emerald-500 hover:text-slate-950 disabled:opacity-40 border border-emerald-400/50 text-emerald-200 font-black text-[10px]"
+                                        title="Equipar sin ficha (solo si un efecto/trait lo permite como FREE o al preparar la mesa)"
+                                      >
+                                        FREE / Efecto (0)
+                                      </button>
+                                    </div>
+                                  </div>
                                 )
                               )}
                             </div>

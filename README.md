@@ -1,106 +1,213 @@
-# ClixHub ES — App Multiplataforma de HeroClix en Español (PWA + APK)
+<div align="center">
 
-> **Autor:** Tomas Godoy · **Licencia:** Todos los derechos reservados (`All Rights Reserved`)
+# ⚡ ClixHub ES
 
-Aplicación multiplataforma (**APK Android independiente con Capacitor** + **PWA** para PC y celular) para jugar **HeroClix** en español bajo el **Reglamento Comprensivo 2026 (vigente 2027)** y la **PAC 2026**: catálogo completo de 339+ expansiones con fotos reales, **Emulador de Figuras**, **Armador de Equipos** con **Sideline (`0 pts`)** y **Equipamiento**, **Guía de Partida Momento a Momento** con mecánicas especiales (*Return of Bruce Wayne*, *Sgt. Rock*, *Morlun*, *Inherited Technique*, *Formidable Resolve*), **Juez IA** con contexto de partida, dados multi-caras + moneda y traductor EN→ES con glosario offline + IA opcional.
+### Plataforma Integral de HeroClix en Español · Reglas 2026–2027 · PWA + APK Android
 
----
+[![Next.js 14](https://img.shields.io/badge/Next.js-14.2-000000?style=for-the-badge&logo=next.js&logoColor=white)](https://nextjs.org/)
+[![TypeScript](https://img.shields.io/badge/TypeScript-5.x-3178C6?style=for-the-badge&logo=typescript&logoColor=white)](https://www.typescriptlang.org/)
+[![Tailwind CSS](https://img.shields.io/badge/Tailwind_CSS-3.4-06B6D4?style=for-the-badge&logo=tailwind-css&logoColor=white)](https://tailwindcss.com/)
+[![Capacitor Android](https://img.shields.io/badge/Android_APK-Capacitor_6-3DDC84?style=for-the-badge&logo=android&logoColor=000000)](https://capacitorjs.com/)
+[![Reglas HeroClix](https://img.shields.io/badge/Reglas-2026--2027_%C2%B7_PAC_2026-F59E0B?style=for-the-badge)](#)
+[![Tests](https://img.shields.io/badge/Tests-23%2F23_Passing-10B981?style=for-the-badge)](#validación-y-calidad)
+[![License](https://img.shields.io/badge/License-All_Rights_Reserved-EF4444?style=for-the-badge)](./LICENSE)
 
-## Características Principales
+<br />
 
-### 1. Catálogo Global y Fichas (`/`, `/unit`, `/units/[id]`, `/compare`)
-- **Catálogo de 339+ expansiones**: búsqueda global por nombre o código en las ~11.758 figuras históricas, selector de **"Todas las expansiones"**, filtros por universo, formato (*Modern 3 años, Silver, Golden, Pulp*), rareza, poder PAC, puntos máximos, **Mi Maletín**, **Favoritas** y **Figuras Emuladas**.
-- **Rendimiento acelerado**: caché persistente en **IndexedDB**, precalentamiento en segundo plano del índice global y navegación conservando búsqueda, filtros y scroll.
-- **Dial interactivo (`/unit?id=...`)**:
-  - Selector de *Starting Lines*, los **12 colores oficiales de la PAC**, casilla blanca de Poder Especial y tabla completa del dial.
-  - Freno automático en clics `STOP` y soporte completo para **diales con saltos de clic** (ej. *Easy Company Soldier* clics `1, 2, 3` y `5` de reserva).
-  - Sección de **Bystanders impresos en carta** (ej. *Bora & Brix*, *Daemos* y *Solus* en Morlun) con foto, valores de combate y texto traducido.
-  - Selector **`ES` · `ES+EN` (Dual) · `EN`**, botón **Glosario ES** y botón **IA ES** en cada Trait / Poder Especial.
-- **Comparador lado a lado (`/compare`)**: enfrentá 2 figuras reales o emuladas con fotos, dial completo, keywords compartidas (*Theme Team*), Traits y Poderes Especiales.
-- **Emulador de Figuras (`/emulator`)**: creá y editá tus propias figuras personalizadas (dial clic por clic, colores PAC, traits, poderes especiales, keywords y foto propia) y usalas en toda la app.
+**Catálogo global de 339+ expansiones · 383+ equipamientos con mecánicas reales · Emulador de Figuras · Armador de Equipos con Sideline (`0 pts`) · Guía de Partida Momento a Momento · Objetos del Mapa y Desarme · Juez IA con RAG 2026–2027 · Traductor EN→ES**
 
-### 2. Armador de Equipos (`/teams`)
-- **Fotos visibles en todas las figuras** (tanto en el buscador como en el equipo armado) con fallback automático y persistencia inmediata en navegador.
-- **Sideline / Reemplazos (`0 pts`)**: agregá figuras de recambio (*Return of Bruce Wayne*, *Shifting Focus*, *Alter Ego*) **sin consumir puntos de equipo**, con botón directo **Ver Batmans MOT** cuando detecta figuras compatibles.
-- **Equipamiento y Armas Oficiales o Personalizadas**: buscá equipamiento real desde HCUnits (*Batarang*, *Trick Arrow*, *Grapnel Launcher*, etc.) con su texto `EFFECT:` real traducido, o creá armas personalizadas; alterná en 1 clic entre **consumir puntos de equipo** o **Gratis (`0 pts`)**, y pre-equipalo a una figura o dejalo en reserva del mapa.
-- **Theme Team, TTPC y Respaldos**: cálculo automático de keywords compartidas, bono de iniciativa, usos de TTPC, asistente de puntos sobrantes, compartir por link (`/teams?import=...`), **Modo Torneo Offline** y botones de **Respaldar / Restaurar `.json`**.
+[Características](#-características-principales) · [Flujo de Partida](#-flujo-de-partida-reglamento-20262027) · [Equipamiento y Objetos](#-equipamiento-ejecutable-y-objetos-del-mapa) · [Instalación](#-instalación-y-uso-local) · [APK Android](#-compilación-apk-android) · [Arquitectura](#-arquitectura-y-stack)
 
-### 3. Guía de Partida Momento a Momento — Modo Mesa (`/play`)
-- **Menú de Carga 2 Jugadores**:
-  - Formato de `300` a `1000` pts o **Personalizado** (`50` a `5000` pts), calculando automáticamente acciones base por turno.
-  - Selección y cambio de línea de puntos por figura (`+100 (C1)`, `+50 (C4)`), carga automática de equipos guardados con su **Sideline** y **Equipamiento**, e iniciativa con **`2d6 + Theme`** o **Moneda (`Cara/Cruz`)**.
-- **Asistente Interactivo de Turno (Paso a Paso con Control Estricto de Fases)**:
-  - **Paso 1 · Inicio de Turno:** tarjetas con foto para **Liderazgo** (con marca `✓` en aliados elegibles de menor puntaje), **Willpower** y reemplazos de inicio como **Return of Bruce Wayne**.
-  - **Paso 2 · Acciones:** tira visual con foto y estado de cada figura (`🟢 Lista`, `🔵 1 ficha`, `🟠 Solo FREE`, `💀 KO`) y accesos rápidos a sus poderes del clic actual.
-  - **Paso 3 · Clearing:** vista visual en dos columnas con foto de las figuras que **se limpian** (descansaron) vs las que **conservan fichas** (actuaron).
-  - **Habilidades Disponibles vs Bloqueadas con Justificación de Reglas:** cada habilidad muestra por qué puede o no ejecutarse según fase, límite de acciones, 2 fichas, `Outwit`, `Battle Fury`, `Rango 0` o uso `1 vez por turno`.
-- **Combate 2d6 Visual y Modificador de Daño**:
-  - Dados visuales con caras reales (`HeroClixDieFace`), alertas de **Critical Hit (Doble 6)**, **Critical Miss (Doble 1)** y **Dobles modernos 2026** (sin Knockback automático).
-  - Resolución guiada de *Super Senses / Shape Change*, *Impervious*, *Mastermind*, *Probability Control / TTPC*, *Blades/Claws/Fangs*, *Steal Energy* y *Mystics*.
-  - **Editor manual de daño antes de aplicar**: ajuste `-1/+1`, atajos (`+1 Obj. Ligero`, `+2 Obj. Pesado`, `+1 Empower/Enh.`) y tipo de daño (**Normal** / **Penetrante** / **Inevitable**).
-- **Mapa, Daño Externo, Curación y Equipamiento 2026**:
-  - Daño por **Knockback**, **Terreno Destruido** o personalizado (respetando reductores y `STOP`), curación externa segura en diales dispersos, equipamiento con suma automática de modificadores al dial y devolución automática a la reserva del mapa al soltar (`Unequip`) o quedar KO.
-- **Mecánicas Especiales en Partida**:
-  - **Sideline Swap** (*Return of Bruce Wayne*, *Shifting Focus*, *Alter Ego*): reemplaza en el mismo clic conservando fichas y equipo (incluso buscando candidatos de la expansión al vuelo).
-  - **Generadores de Personajes y Bystanders (`0 PV`)**: detecta automáticamente *Sgt. Rock* → *Easy Company Soldier* en Clic #5 (`POWER` + soldado extra gastando 2 *Formidable Resolve*), *Morlun* → *Bora & Brix / Daemos / Solus* (`MAX 1`, `1 vez por turno`, herencia de keywords 2026) y permite crear bystanders personalizados.
-  - **Herencia al KO (*Inherited Technique* de *Fight for Gotham City*)**: modal automático al caer KO para transferir el poder `Technique` a un aliado sobreviviente elegible.
-  - **Contadores Especiales**: tracking automático y manual de *Formidable Resolve* (con botón para evitar el 1er KO de Sgt. Rock o gastar `+1` a todos los stats), *Slash*, *Rally* o contadores personalizados.
-  - **Reglas de Tamaño (Gigantes, Colosales y Diminutos)**: detección automática de `Great Size` (línea de visión mutua sobre terreno y figuras más chicas, `Willpower 3–6` en Fase 1, `Protected: Pulse Wave`), `Giant Reach 2/3` en cuerpo a cuerpo, `Break Away` bonificado/automático por tamaño, `Colossal Stamina` (Legacy/en carta: actuar con 2 fichas sufriendo 1 daño inevitable), `Colossal Retaliation` (`FREE`) y `+1 Defensa` a distancia para personajes `Tiny`.
-  - **Secuencia Oficial de Turno Automatizada**: **Inmunidad de Primer Turno (Regla 14.1)** en Turnos 1 y 2, límite de **1 acción no-FREE por figura por turno**, bloqueo de *Poison* tras moverse (Regla 27.2j), expiración automática de *Outwit*/*Perplex* al volver tu turno (Regla 20.3) y auto-salto de Fase 1 cuando no hay triggers pendientes.
-- **Herramientas de Mesa y Fin de Partida**:
-  - **Lanzador de dados**: `2d6` HeroClix + poliédricos (`d6, d8, d10, d12, d20, d100`, sin `d4`) + **Moneda (`Cara/Cruz`)**.
-  - **Reloj de ronda aislado** (`MatchTimer`) con alertas sonoras/vibración, **Pantalla Fija** (*Wake Lock*), **Registro Momento a Momento**, **Resumen Final de Partida** (automático por eliminación total o manual), **PAC Rápida** y **Juez IA** en modal con contexto en vivo.
-
-### 4. Juez IA, Reglamento 2026–2027 y Traductor (`/judge`, `/rules`, `/translate`)
-- **Juez IA HeroClix (`/judge`)**: responde dudas de reglas, combos e interacciones usando RAG pre-indexado del **Reglamento Comprensivo Julio 2026 (vigente 2027)** + **PAC 2026**, con rotación automática multi-key **Groq + Gemini** y fallback offline inteligente.
-- **Reglamento y PAC 2026–2027 (`/rules`)**: los 48 poderes PAC actualizados (Rango mínimo 4, Pulse Wave rango fijo 4, Quake destruye terreno, Smoke Cloud FREE), rotación Modern de 3 años, equipamiento 2026, Sideline, bystanders y herencia al KO.
-- **Traductor EN→ES (`/translate`)**: glosario offline ampliado que limpia markup crudo de HCUnits (`[set:...]`, `[ta:...]`, `[MAX 1]`, `//`, `*`) + botón opcional de **Traducción Natural (IA)**, con cuadros completos sin recortes.
+</div>
 
 ---
 
-## Stack Tecnológico
+## 🎯 ¿Qué es ClixHub ES?
 
-- **Frontend / Mobile APK:** Next.js 14 (App Router + Static Export), Capacitor 6 Android (`CapacitorHttp`), React 18, TypeScript, Tailwind CSS
-- **IA (opcional):** Rotación multi-key Groq + Gemini con RAG local de reglas 2026–2027 y respaldo 100% offline
-- **Base de Datos (opcional):** Supabase (PostgreSQL + Storage) con carga diferida (sin dependencias activas si no se configura)
-- **Calidad y Automatización:** `tsx --test` (`20` tests unitarios), TypeScript strict, GitHub Actions CI (`ci.yml`), sincronización semanal (`sync.yml`) y compilación manual de APK Android (`build-apk.yml` vía `workflow_dispatch` en Node 22)
+**ClixHub ES** es una aplicación multiplataforma (**Web PWA** para PC/celular + **APK Android nativo** con Capacitor) diseñada para acompañar partidas reales de **HeroClix** en español de principio a fin, siguiendo fielmente el **Reglamento Comprensivo 2026 (vigente 2027)** y la **PAC 2026**.
+
+A diferencia de un visor estático de diales, ClixHub ES **calcula y aplica las reglas en vivo**: controla fases de turno, inmunidad de primer turno, límite de acciones, poderes otorgados por equipamiento activo, mazos de cartas (*Trick Arrow*, *One-Shots*), objetos del mapa con *Super Fuerza*, tamaños (*Gigantes*, *Colosales* y *Diminutos*), reemplazos de Sideline, generadores de *Bystanders* y herencia al KO.
 
 ---
 
-## Instalación y Uso Local (PC y Celular en Red Local)
+## ✨ Características Principales
+
+<table>
+  <tr>
+    <td width="50%" valign="top">
+      <h3>🔎 Catálogo Global & Fichas</h3>
+      <ul>
+        <li><b>339+ expansiones (~11.758 figuras)</b> con búsqueda global instantánea, selector de <i>"Todas las expansiones"</i> y caché persistente en <b>IndexedDB</b>.</li>
+        <li>Filtros combinables: Universo, Formato (<i>Modern 3 años, Silver, Golden, Pulp</i>), Rareza, Poder PAC, Puntos, <b>Mi Maletín</b>, <b>Favoritas</b> y <b>Emuladas</b>.</li>
+        <li><b>Dial Interactivo Completo:</b> <i>Starting Lines</i>, 12 colores PAC, poderes blancos especiales, freno automático en <code>STOP</code>, soporte para <b>diales con saltos de clic</b> (ej. <i>Easy Company Soldier</i> C1–C3 y C5) y <b>Bystanders impresos en carta</b>.</li>
+        <li><b>Comparador lado a lado</b> (<code>/compare</code>) y <b>Emulador de Figuras</b> (<code>/emulator</code>) para crear y usar figuras personalizadas en toda la app.</li>
+      </ul>
+    </td>
+    <td width="50%" valign="top">
+      <h3>🛡️ Armador de Equipos (<code>/teams</code>)</h3>
+      <ul>
+        <li><b>Fotos reales</b> en buscador, equipo, Sideline y equipamiento, con persistencia local y respaldos <code>.json</code>.</li>
+        <li><b>Sideline / Reemplazos (<code>0 pts</code>):</b> agregá figuras de recambio (<i>Return of Bruce Wayne</i>, <i>Shifting Focus</i>, <i>Alter Ego</i>) sin consumir puntos de equipo, con atajo directo a <b>Batmans de Masters of Time</b>.</li>
+        <li><b>Equipamiento Global (383+ ítems):</b> busca en todas las expansiones (ej. <code>Utility Belt [FFGC]</code> y <code>Utility Belt [BTU]</code>), alterna entre costo en puntos o <b>Gratis (0 pts)</b>, y permite elegir las <b>3 Trick Arrows</b> o el <b>One-Shot</b> antes de jugar.</li>
+        <li><b>Theme Team, TTPC, Sugerencias de puntos sobrantes, Link compartible</b> y <b>Modo Torneo Offline</b>.</li>
+      </ul>
+    </td>
+  </tr>
+  <tr>
+    <td width="50%" valign="top">
+      <h3>⚔️ Guía de Partida Momento a Momento (<code>/play</code>)</h3>
+      <ul>
+        <li><b>Partidas de 300 a 1000 pts</b> (o límite personalizado <code>50–5000</code>), carga de 2 jugadores con Sideline y Equipamiento, iniciativa con <code>2d6 + Theme</code> o <b>Moneda</b>.</li>
+        <li><b>Asistente estricto de Fases 1 / 2 / 3:</b> valida qué acciones están habilitadas y justifica con cita de regla cada acción bloqueada.</li>
+        <li><b>Combate 2d6 Visual:</b> caras reales, alertas de <b>Critical Hit (6-6)</b>, <b>Critical Miss (1-1)</b>, <i>Super Senses / Shape Change</i>, <i>Impervious</i>, <i>Mastermind</i>, <i>Prob / TTPC</i>, <i>Blades</i>, <i>Steal Energy</i>, <i>Mystics</i> y <b>editor de daño antes de aplicar</b>.</li>
+        <li><b>Herramientas de Mesa:</b> reloj de ronda aislado, pantalla fija (<i>Wake Lock</i>), dados <code>2d6</code> + poliédricos (<code>d6, d8, d10, d12, d20, d100</code>) + <b>Moneda</b>, historial en vivo y resumen final de victoria.</li>
+      </ul>
+    </td>
+    <td width="50%" valign="top">
+      <h3>🤖 Juez IA, Reglamento & Traductor</h3>
+      <ul>
+        <li><b>Juez IA HeroClix (<code>/judge</code>):</b> consulta dudas de reglas, combos e interacciones con <b>RAG pre-indexado 2026–2027</b> y contexto de la partida activa.</li>
+        <li>Rotación automática multi-key (<b>Groq + Gemini</b>) con respaldo inteligente <b>100% offline</b>.</li>
+        <li><b>Reglamento y PAC 2026–2027 (<code>/rules</code>):</b> los 48 poderes PAC vigentes (Rango mín. 4, Pulse Wave rango fijo 4, Quake destruye terreno, Smoke Cloud FREE, rotación 3 años).</li>
+        <li><b>Traductor EN→ES (<code>/translate</code>):</b> glosario offline que limpia markup de HCUnits (<code>[set:...]</code>, <code>[ta:...]</code>, <code>[im:...]</code>, <code>[MAX 1]</code>) + modo <b>Traducción Natural con IA</b>.</li>
+      </ul>
+    </td>
+  </tr>
+</table>
+
+---
+
+## 🔄 Flujo de Partida (Reglamento 2026–2027)
+
+```mermaid
+flowchart LR
+    P1["🌅 Fase 1 · Inicio de Turno<br/>Liderazgo · Willpower (5-6 / 4-6 / 3-6)<br/>Return of Bruce Wayne · Batarang Swap<br/>Utility Belt One-Shot Face-Up"]
+    P2["⚔️ Fase 2 · Acciones<br/>Regla 14.1 (Inmunidad T1/T2)<br/>1 acción con costo/figura + FREE<br/>Combate 2d6 · Objetos · Equipamiento"]
+    P3["🧹 Fase 3 · Clearing<br/>Limpia figuras que descansaron<br/>Soul Gem cura al limpiar<br/>Expiran Outwit/Perplex (Regla 20.3)"]
+    NEXT["🔁 Turno Rival<br/>Auto-salto de Fase 1 si no<br/>hay triggers pendientes"]
+
+    P1 --> P2 --> P3 --> NEXT --> P1
+```
+
+### Reglas Automatizadas Clave en Mesa
+- **Inmunidad de Primer Turno (Regla 14.1):** en Turnos 1 y 2 las figuras rivales en su zona de inicio son inmunes a ataques y efectos; al moverse salen de la inmunidad automáticamente.
+- **Límite de 1 acción no-FREE por figura por turno:** cada personaje puede realizar 1 acción con costo (`MOVE`, `CLOSE`, `RANGE`, `POWER`) más poderes `FREE`, y nunca supera 2 fichas (sin *Pushing Damage*).
+- **Veneno (*Poison* · Regla 27.2j):** bloqueado automáticamente si la figura ya se movió o fue colocada este turno; aplica daño normal sujeto a reductores.
+- **Tamaños Especiales (*Gigantes*, *Colosales* y *Diminutos*):** `Great Size` (LoF mutua sobre terreno y figuras menores, `Willpower 3–6` en Fase 1, `Protected: Pulse Wave`), `Giant Reach 2/3`, `Break Away` bonificado/automático, `Colossal Stamina` (actuar con 2 fichas recibiendo 1 daño inevitable), `Colossal Retaliation (FREE)` y `+1 Defensa` a distancia para figuras `Tiny`.
+- **Reemplazos de Sideline (Reglas 21.12 y 25.2d):** al usar *Return of Bruce Wayne* o *Shifting Focus*, el entrante hereda **únicamente fichas, estado de acción y carry**, entra en el mismo número de clic y **todo equipamiento u objeto en mano cae automáticamente en su casilla** (listo para re-equipar con `POWER · +1 ficha` o `FREE` si un efecto lo permite).
+- **Generadores & Herencia al KO:**
+  - *Sgt. Rock (`MOT #028`)* → genera *Easy Company Soldier (`MOT #012`)* en Clic #5 (`0 PV`) + contadores automáticos de *Formidable Resolve*.
+  - *Morlun (`SPV #039`)* → genera *Bora & Brix*, *Daemos* y *Solus* (`MAX 1`, `1/turno`, herencia de keywords 2026).
+  - *Fight for Gotham City (`Inherited Technique`)* → modal automático al caer KO para transferir el poder a un aliado elegible.
+
+---
+
+## 🎒 Equipamiento Ejecutable y Objetos del Mapa
+
+ClixHub ES no solo muestra el texto de cada equipamiento: **parsea sus poderes PAC, modificadores, rango mínimo, `Giant Reach` y mecánicas interactivas** desde HCUnits ([equipment-effects.ts](src/lib/equipment-effects.ts)):
+
+| Mecánica | Ejemplos Oficiales | Comportamiento en ClixHub ES |
+| :--- | :--- | :--- |
+| **🏹 Mazo de Cartas (`ON REVEAL`)** | *Trick Arrow* (`MOT #007`, `MSNP #015`, `MVX`) | Carga las 16 cartas oficiales; elegís hasta **3 boca abajo**; al impactar revelás **1 por turno** (queda boca arriba/gastada). |
+| **🎡 Rueda Multi-Modo (`1d6`)** | *Utility Belt* (`BTU #s001`) | 6 modos independientes (*Smoke Grenades*, *Handcuffs*, *Grapnel Gun*, *Batarangs* con Rango mín. 4 + RCE, *Disguise Kit*, *First Aid Kit*) + botón **`🎡 Girar (FREE · 1d6)`**. |
+| **📜 Mazo *One-Shot* (Fase 1)** | *Utility Belt* (`FFGC #531`) | Vincula los 6 *Utility Belt One-Shots* oficiales (`ffgcOS001–006`); volteo boca abajo al usar y **boca arriba en Fase 1**. |
+| **🔄 Equipo Intercambiable** | *Batarang* (`FFGC #026 ↔ #536 ↔ #538`) | Botones en Fase 1 y panel activo para cambiar de versión desde fuera de la partida en 1 clic sin puntuar. |
+| **🎲 Tabla Aleatoria `1d6`** | *Peacemaker's Helmet* (`DCX #s001`) | Botón **`🎲 Tirar (FREE · 1d6)`**: `1–5` activa ese modo/poder automáticamente; `6` habilita elección libre. |
+| **🎛️ Equipamiento con Dial** | *Batcycle* (`FFGC #523`), *Motorcycle*, *Pegasus* | Selector de clics del dial del vehículo sumando su `+Velocidad` y poderes PAC del clic elegido. |
+| **💍 Generador de *Constructs*** | *Lantern Rings* (`LL #s001–010`, `BTU #s002–003`) | Genera *Constructs* oficiales (`0 PV`) al tablero sin repetir en la partida (`POWER`, o `FREE` con keyword listada) + `+1` a *Willpower* (`4–6`). |
+| **💎 *Infinity Quest* & Clearing** | *Soul Gem*, *Power Gem*, *Reality Gem* (`M25A`) | Al sacar **10+** en ataque ofrece equipar la Gema desde Sideline sin ficha; *Soul Gem* cura automáticamente al limpiar; soporta multi-equipamiento. |
+| **🔨 *Giant Reach* & Marcadores** | *Mjolnir* (`CLTR #s001`), *Yaka Arrow* (`CLTR #s005`) | *Mjolnir* aplica `Giant Reach 3` en cuerpo a cuerpo/Charge; *Yaka Arrow* ejecuta acción `FREE` dirigida de `1 daño penetrante`. |
+
+### 🗺️ Objetos del Mapa, Terreno Bloqueante y Desarme ([map-objects.ts](src/lib/map-objects.ts))
+- **Aviso automático tras moverse:** al usar `MOVE`, `Sidestep`, `Phasing`, `Charge`, `Running Shot` o `Hypersonic`, un banner te permite marcar en 1 clic si la figura levantó un objeto del mapa.
+- **Validación de *Super Fuerza* y límite de 1 objeto:** *Objetos Pesados* (`+2 CLOSE` / arrojar Rango 6 · 3 daño) y *Terreno Bloqueante* (se convierte en **Escombros / Debris** al destruirse) exigen *Super Strength*; *Objetos Ligeros* (`+1 CLOSE` / arrojar Rango 8 · 2 daño) y *Consumibles* (Botiquín / Celda de Energía) pueden ser levantados por cualquiera.
+- **Destrucción al usar y caída automática:** al atacar/arrojar o consumir un objeto se destruye automáticamente; si una figura **cae KO** o **pierde *Super Strength* al recibir daño**, su objeto cae al mapa al instante.
+- **Desarme y Destrucción rival:** en cualquier figura (propia o rival) podés ejecutar **`🫳 Desarmar (Drop al mapa)`** o **`💥 Destruir (KO / → Debris)`** respetando la palabra clave `Indestructible`.
+
+---
+
+## 🛠️ Arquitectura y Stack
+
+| Capa | Tecnologías |
+| :--- | :--- |
+| **Web & UI** | Next.js 14 (App Router), React 18, TypeScript strict, Tailwind CSS, Lucide Icons |
+| **Mobile Nativo** | Capacitor 6 Android (`CapacitorHttp`, exportación estática `output: 'export'`, APK instalable) |
+| **Datos y Caché** | HCUnits API (índice global de figuras + equipamiento con caché en disco + IndexedDB en cliente) |
+| **IA (Opcional)** | Rotación multi-key Groq + Gemini con RAG del Reglamento 2026–2027 y respaldo 100% offline |
+| **Persistencia** | `localStorage` + IndexedDB + Exportación/Importación `.json` (Supabase opcional por env) |
+| **Testing & CI** | `tsx --test` (**23 tests unitarios**), `tsc --noEmit`, GitHub Actions (`ci.yml`, `sync.yml`, `build-apk.yml`) |
+
+---
+
+## 🚀 Instalación y Uso Local
 
 ```bash
+# 1. Instalar dependencias
 npm install
+
+# 2. Iniciar servidor de desarrollo
 npm run dev
 ```
 
-1. Abrí `http://localhost:3000` en tu navegador.
-2. Para abrirla desde tu **celular en la misma red Wi-Fi**, usá la IP local de tu PC (ej. `http://192.168.1.X:3000`) o escaneá el **QR** desde el botón de Ajustes (⚙️).
-3. Para instalarla como **PWA**, servila bajo **HTTPS** o compilá el `.apk` Android independiente con `npm run apk`.
+1. Abrí **`http://localhost:3000`** en tu PC.
+2. Para usarlo desde tu **celular en la misma red Wi-Fi**, ingresá la IP local de tu PC (ej. `http://192.168.1.X:3000`) o escaneá el **código QR** desde Ajustes (⚙️).
+3. Para instalar como **PWA**, servila bajo **HTTPS** o generá el APK nativo.
 
-### Comandos útiles
+### Comandos Disponibles
 
-```bash
-npm run dev          # Servidor de desarrollo web
-npm run typecheck    # Validación TypeScript (tsc --noEmit)
-npm test             # 20 tests unitarios (PAC 2026, Turno 1, Gigantes/Colosales/Tiny, mecánicas especiales, traductor)
-npm run build        # Compilación web de producción
-npm run apk          # Genera dist-apk/ClixHub-ES.apk listo para instalar en Android
-npm run sync:all     # Sincronización manual de reglas y catálogo
-```
-
-### Variables de Entorno (opcionales)
-
-La app funciona 100% independiente sin configurar variables. Copiá `.env.example` a `.env.local` (ignorado por Git) si querés habilitar:
-- **Juez IA y Traducción Natural (IA):** `GROQ_API_KEYS` / `GROQ_API_KEY` y/o `GEMINI_API_KEYS` / `GEMINI_API_KEY`.
-- **Supabase (opcional):** `NEXT_PUBLIC_SUPABASE_URL`, `NEXT_PUBLIC_SUPABASE_ANON_KEY`, `SUPABASE_SERVICE_ROLE_KEY` (ejecutando `supabase/schema.sql`).
+| Comando | Descripción |
+| :--- | :--- |
+| `npm run dev` | Levanta el servidor local de desarrollo (`http://localhost:3000`) |
+| `npm run typecheck` | Verificación estricta de TypeScript (`tsc --noEmit`) |
+| `npm test` | Ejecuta los **23 tests unitarios** del motor de reglas, equipamiento y objetos |
+| `npm run build` | Genera la compilación optimizada de producción |
+| `npm run apk` | Compila **`dist-apk/ClixHub-ES.apk`** listo para instalar en Android |
+| `npm run sync:all` | Sincronización manual de reglas y catálogo |
 
 ---
 
-## Derechos de Autor y Licencia
+## 📱 Compilación APK Android
+
+Con Android Studio / SDK configurado localmente (Node 22+ recomendado):
+
+```bash
+npm run apk
+```
+
+El instalador final se guarda en `dist-apk/ClixHub-ES.apk`. También podés disparar la compilación bajo demanda en GitHub Actions desde **Actions → ClixHub ES — Compilar APK Android → Run workflow** (`workflow_dispatch`).
+
+---
+
+## 🔐 Variables de Entorno (Opcionales)
+
+La aplicación funciona **100% sin configuración externa**. Si querés habilitar el **Juez IA con LLM** o respaldo en nube, copiá `.env.example` a `.env.local` (ignorado por Git):
+
+| Variable | Uso |
+| :--- | :--- |
+| `GROQ_API_KEYS` / `GROQ_API_KEY` | Rotación de claves Groq para Juez IA y Traducción Natural |
+| `GEMINI_API_KEYS` / `GEMINI_API_KEY` | Rotación de claves Gemini como respaldo/alternativa IA |
+| `NEXT_PUBLIC_SUPABASE_URL` / `ANON_KEY` | Base de datos opcional en Supabase (`supabase/schema.sql`) |
+
+---
+
+## ✅ Validación y Calidad
+
+El motor central cuenta con **23 suites de pruebas automatizadas** en [tests/heroclix-core.test.ts](tests/heroclix-core.test.ts) que verifican:
+- Los 48 poderes de la **PAC 2026** y reglas **2026–2027**.
+- Regla 14.1 (*Inmunidad de Primer Turno*), límite de acciones, *Poison* tras moverse y expiración de *Outwit/Perplex*.
+- Freno en clics `STOP`, diales dispersos y *Clearing* (incluyendo auto-curación de *Soul Gem*).
+- *Theme Teams*, TTPC y códigos compartibles.
+- Reglas de tamaño (*Colosales*, *Gigantes*, *Diminutos*, *Great Size*, *Giant Reach*, *Colossal Stamina*).
+- Mecánicas especiales (*Return of Bruce Wayne*, *Sgt. Rock*, *Morlun*, *Inherited Technique*).
+- Todas las mecánicas de equipamiento (*Utility Belt* BTU/FFGC, *Trick Arrow* 16 cartas, *Batarang* swap, *Peacemaker's Helmet* 1d6, *Batcycle* dial, *Lantern Rings* Constructs, *Infinity Gems*, *Mjolnir*, *Yaka Arrow*).
+- Objetos del mapa, validación de *Super Fuerza*, arrojar con Rango 0, consumibles y caída automática.
+
+---
+
+## 📄 Derechos de Autor y Licencia
 
 **Copyright © 2026 Tomas Godoy. Todos los derechos reservados.**
 
-Este repositorio es público únicamente con fines de portafolio y visualización. **No está permitido copiar, clonar para uso propio o de terceros, modificar, redistribuir ni desplegar este código** sin autorización previa y por escrito de **Tomas Godoy**. Ver el archivo [LICENSE](./LICENSE) para más detalles.
+Este repositorio es público únicamente con fines de portafolio y visualización. **No está permitido copiar, clonar para uso propio o de terceros, modificar, redistribuir ni desplegar este código** sin autorización previa y por escrito de **Tomas Godoy**. Ver [LICENSE](./LICENSE) para más detalles.
 
-*Aviso legal: HeroClix® es una marca registrada de WizKids/NECA, LLC. Los nombres, personajes e imágenes de las figuras pertenecen a sus respectivos dueños (Marvel, DC Comics, WizKids/NECA). ClixHub ES es un proyecto independiente sin afiliación oficial con WizKids.*
+> *Aviso legal: HeroClix® es una marca registrada de WizKids/NECA, LLC. Los nombres, personajes e imágenes de las figuras pertenecen a sus respectivos titulares (Marvel, DC Comics, WizKids/NECA). ClixHub ES es un proyecto independiente sin afiliación oficial con WizKids.*

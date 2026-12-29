@@ -130,6 +130,8 @@ export interface Unit {
   traits: UnitTrait[];
   special_powers: UnitSpecialPower[];
   associated_bystanders?: Unit[];
+  associated_unit_ids?: string[];
+  associated_cards?: Unit[];
   dial: DialClick[];
   dial_length?: number;
   powers_summary?: string[];
@@ -187,12 +189,47 @@ export interface EquipmentModeOption {
   grantedPowers: string[];
   minRange?: number;
   modifiers?: Partial<MatchStatModifiers>;
+  dieNumber?: number; // e.g. 1..5 for Peacemaker's Helmet [d:1]..[d:5]
 }
 
 export interface EquipmentActionEffect {
   kind: 'FREE' | 'POWER';
   label: string;
   description: string;
+  dealsDamage?: number;
+  penetrating?: boolean;
+}
+
+export interface EquipmentCardOption {
+  id: string;
+  name: string;
+  description: string;
+  imageUrl?: string;
+  faceUp: boolean;
+  used?: boolean;
+}
+
+export interface EquipmentCardDeck {
+  kind: 'trick_arrow' | 'one_shot';
+  maxCards: number;
+  pool: EquipmentCardOption[];
+  selected: EquipmentCardOption[];
+  swapTiming: 'on_hit' | 'beginning' | 'anytime';
+}
+
+export interface EquipmentSwapOption {
+  id: string;
+  name: string;
+  unitCode?: string;
+  imageUrl?: string;
+  summary?: string;
+}
+
+export interface EquipmentConstructOption {
+  id: string;
+  name: string;
+  unitCode?: string;
+  imageUrl?: string;
 }
 
 export interface TeamEquipment {
@@ -206,12 +243,24 @@ export interface TeamEquipment {
   modifiers?: Partial<MatchStatModifiers>;
   grantedPowers?: string[];
   minRange?: number;
+  giantReach?: number;
   modes?: EquipmentModeOption[];
   activeModeId?: string;
   hasWheelRoll?: boolean;
+  wheelType?: 'clockwise' | 'd6_random' | 'dial';
   beginningTrigger?: string;
   actionEffect?: EquipmentActionEffect;
   onHitEffect?: string;
+  healsOnClear?: boolean;
+  allowMultipleEquip?: boolean;
+  sidelineEquipMinRoll?: number;
+  cardDeck?: EquipmentCardDeck;
+  swapEquipmentOptions?: EquipmentSwapOption[];
+  swapEquipmentTiming?: 'beginning' | 'free';
+  constructPool?: EquipmentConstructOption[];
+  generatedConstructIds?: string[];
+  constructFreeWithKeyword?: boolean;
+  powerBoostNotes?: string[];
   assignedToInstanceId?: string;
   imageUrl?: string;
 }
@@ -250,12 +299,24 @@ export interface EquippedItem {
   modifiers?: Partial<MatchStatModifiers>;
   grantedPowers?: string[];
   minRange?: number;
+  giantReach?: number;
   modes?: EquipmentModeOption[];
   activeModeId?: string;
   hasWheelRoll?: boolean;
+  wheelType?: 'clockwise' | 'd6_random' | 'dial';
   beginningTrigger?: string;
   actionEffect?: EquipmentActionEffect;
   onHitEffect?: string;
+  healsOnClear?: boolean;
+  allowMultipleEquip?: boolean;
+  sidelineEquipMinRoll?: number;
+  cardDeck?: EquipmentCardDeck;
+  swapEquipmentOptions?: EquipmentSwapOption[];
+  swapEquipmentTiming?: 'beginning' | 'free';
+  constructPool?: EquipmentConstructOption[];
+  generatedConstructIds?: string[];
+  constructFreeWithKeyword?: boolean;
+  powerBoostNotes?: string[];
 }
 
 export interface InheritedAbility {
@@ -279,6 +340,26 @@ export interface TimedUnitEffect {
   slot: PowerSlot;
   delta?: number;
   expiresOnPlayerId: 'p1' | 'p2';
+}
+
+export type MapObjectKind = 'light' | 'heavy' | 'terrain_marker' | 'consumable';
+
+export interface MapObject {
+  id: string;
+  kind: MapObjectKind;
+  name: string;
+  description: string;
+  requiresSuperStrength: boolean;
+  closeDamageBonus: number;
+  throwRange: number;
+  throwDamage: number;
+  destroyOnUse: boolean;
+  turnsIntoDebris?: boolean;
+  indestructible?: boolean;
+  consumeHealClicks?: number;
+  consumeBuffNote?: string;
+  status: 'on_map' | 'held' | 'destroyed' | 'debris';
+  heldByInstanceId?: string;
 }
 
 export interface MatchUnitState {
@@ -305,6 +386,7 @@ export interface MatchUnitState {
   timedEffects?: TimedUnitEffect[];
   inHindering?: boolean;
   equippedItems?: EquippedItem[];
+  heldObject?: MapObject | null;
   inheritedAbilities?: InheritedAbility[];
   counters?: SpecialCounter[];
   notes?: string;
@@ -350,6 +432,7 @@ export interface MatchSession {
   phase?: MatchPhase;
   actionsUsedThisTurn?: number;
   players?: [MatchPlayerState, MatchPlayerState];
+  mapObjects?: MapObject[];
   log?: MatchLogEntry[];
   finished?: boolean;
   winnerSummary?: string;

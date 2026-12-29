@@ -180,9 +180,11 @@ export function applyClearingPhase(units: MatchUnitState[]): {
   units: MatchUnitState[];
   clearedCount: number;
   clearedNames: string[];
+  healedOnClear: Array<{ name: string; healedClicks: number; nextClick: number }>;
 } {
   let clearedCount = 0;
   const clearedNames: string[] = [];
+  const healedOnClear: Array<{ name: string; healedClicks: number; nextClick: number }> = [];
   const nextUnits = units.map((u) => {
     if (u.isKO) {
       return {
@@ -193,12 +195,23 @@ export function applyClearingPhase(units: MatchUnitState[]): {
       };
     }
     const shouldClear = !u.actedThisTurn && u.actionTokens > 0;
+    const removedTokens = shouldClear ? u.actionTokens : 0;
+    let nextClick = u.currentClick;
     if (shouldClear) {
       clearedCount += 1;
       clearedNames.push(u.name);
+      // Soul Gem & similar clearing-heal equipment: heal 1 click per action token removed!
+      if (getActiveEquipmentBonuses(u.equippedItems).healsOnClear && u.currentClick > 1) {
+        nextClick = Math.max(1, u.currentClick - removedTokens);
+        const healed = u.currentClick - nextClick;
+        if (healed > 0) {
+          healedOnClear.push({ name: u.name, healedClicks: healed, nextClick });
+        }
+      }
     }
     return {
       ...u,
+      currentClick: nextClick,
       actionTokens: (shouldClear ? 0 : u.actionTokens) as 0 | 1 | 2,
       actedThisTurn: false,
       movedThisTurn: false,
@@ -206,7 +219,7 @@ export function applyClearingPhase(units: MatchUnitState[]): {
       usedFreePowersThisTurn: [],
     };
   });
-  return { units: nextUnits, clearedCount, clearedNames };
+  return { units: nextUnits, clearedCount, clearedNames, healedOnClear };
 }
 
 export function calculateThemeTeam(
@@ -531,7 +544,8 @@ export function getAvailableUnitActions(
 
   const hasBattleFury = hasPower('damage', 'battle_fury');
   const sizeProfile = getUnitSizeProfile(unit);
-  const reachTag = sizeProfile.giantReach > 0 ? ` · Giant Reach ${sizeProfile.giantReach}` : '';
+  const effectiveGiantReach = Math.max(sizeProfile.giantReach, eqBonuses.giantReach);
+  const reachTag = effectiveGiantReach > 0 ? ` · Giant Reach ${effectiveGiantReach}` : '';
   const hasEnemies = turnCtx?.hasLivingEnemies ?? true;
   const isTurnOne = turnCtx?.turnNumber === 1;
   const isFirstTurnWindow = typeof turnCtx?.turnNumber === 'number' && turnCtx.turnNumber <= 2;
@@ -1187,9 +1201,32 @@ export function getAvailableUnitActions(
     });
   }
 
-  // Equipped items triggers & active actions (Utility Belt wheel, One-Shot beginning flip, Lantern Ring POWER, Grapnel Launcher FREE)
+  // Equipped items triggers & active actions (Utility Belt wheel, Peacemaker d6, Batarang swap, Lantern Ring constructs, Yaka Arrow, One-Shots)
   for (const item of matchUnit.equippedItems ?? []) {
-    if (item.beginningTrigger) {
+    if (item.swapEquipmentOptions && item.swapEquipmentOptions.length > 0) {
+      const actionId = `eq-swap:${item.id}`;
+      const used = usedFree.has(actionId);
+      const isBeg = item.swapEquipmentTiming === 'beginning';
+      actions.push({
+        id: actionId,
+        kind: 'FREE',
+        label: `🔄 Cambiar ${item.name} (${item.swapEquipmentOptions.length} versiones)`,
+        description:
+          item.beginningTrigger ||
+          `Reemplaza ${item.name} por otra versión oficial desde fuera de la partida (sin puntuar).`,
+        costsActionToken: false,
+        canExecute: (isBeg ? canTakeBeginning : isActionsPhase) && !used,
+        disabledReason: used
+          ? 'Ya cambiaste este equipamiento en este turno.'
+          : isBeg
+          ? beginningBlockedReason
+          : phaseBlockedReason,
+        ruleJustification: isBeg
+          ? `Equipamiento (${item.name}) · Cambio en Fase 1 (Inicio de Turno).`
+          : `Equipamiento (${item.name}) · Cambio FREE en Fase 2.`,
+        requiresTarget: 'none',
+      });
+    } else if (item.beginningTrigger) {
       const actionId = `eq-beg:${item.id}`;
       const used = usedFree.has(actionId);
       actions.push({
@@ -1210,17 +1247,49 @@ export function getAvailableUnitActions(
       const used = usedFree.has(actionId);
       const currentMode =
         item.modes.find((m) => m.id === item.activeModeId) ?? item.modes[0];
+      const isRandom = item.wheelType === 'd6_random';
       actions.push({
         id: actionId,
         kind: 'FREE',
-        label: `🎡 Girar ${item.name} (FREE · 1d6 · Actual: ${currentMode.name})`,
-        description: `FREE: Tira 1d6 y gira ${item.name} en sentido horario hasta esa cantidad de modos para cambiar los poderes otorgados.`,
+        label: isRandom
+          ? `🎲 Tirar ${item.name} (FREE · 1d6 · Actual: ${currentMode.name})`
+          : `🎡 Girar ${item.name} (FREE · 1d6 · Actual: ${currentMode.name})`,
+        description: isRandom
+          ? `FREE: Tira 1d6 (1–5 activa ese efecto hasta tu próximo turno; con 6 elegís cualquiera).`
+          : `FREE: Tira 1d6 y gira ${item.name} en sentido horario hasta esa cantidad de modos para cambiar los poderes otorgados.`,
         costsActionToken: false,
         canExecute: isActionsPhase && !used,
-        disabledReason: phaseBlockedReason ?? (used ? 'Ya giraste este equipamiento este turno.' : undefined),
+        disabledReason: phaseBlockedReason ?? (used ? 'Ya activaste este efecto en este turno.' : undefined),
         ruleJustification: `Equipamiento (${item.name}) · Acción FREE en Fase 2 (1 vez por turno).`,
         requiresTarget: 'none',
         rollHint: 'd6',
+      });
+    }
+
+    if (item.constructPool && item.constructPool.length > 0) {
+      const actionId = `eq-construct:${item.id}`;
+      const used = usedFree.has(actionId);
+      const remaining = item.constructPool.filter(
+        (c) => !(item.generatedConstructIds ?? []).includes(c.id)
+      ).length;
+      const isFree = Boolean(item.constructFreeWithKeyword);
+      actions.push({
+        id: actionId,
+        kind: isFree ? 'FREE' : 'POWER',
+        label: `💍 Generar Construct · ${item.name} (${remaining} disp.)`,
+        description: isFree
+          ? `POWER (o FREE con keyword listada): Genera un Construct oficial que aún no haya sido generado por esta figura en la partida.`
+          : `POWER: Genera un Construct oficial que aún no haya sido generado por esta figura en la partida.`,
+        costsActionToken: !isFree,
+        canExecute: (isFree ? isActionsPhase && !used : canTakeCosted) && remaining > 0,
+        disabledReason:
+          remaining === 0
+            ? 'Ya generaste todos los Constructs disponibles de este anillo en esta partida.'
+            : isFree
+            ? phaseBlockedReason ?? (used ? 'Ya generaste un Construct este turno.' : undefined)
+            : costedBlockedReason,
+        ruleJustification: `Anillo (${item.name}) · Genera Construct Bystander (0 PV) sin repetir en la partida.`,
+        requiresTarget: 'none',
       });
     }
 
@@ -1228,21 +1297,92 @@ export function getAvailableUnitActions(
       const actionId = `eq-action:${item.id}`;
       const isFree = item.actionEffect.kind === 'FREE';
       const used = usedFree.has(actionId);
+      const dealsDmg = Boolean(item.actionEffect.dealsDamage && item.actionEffect.dealsDamage > 0);
+      const actBlocked = isFree
+        ? phaseBlockedReason ?? (used ? 'Ya activado este turno.' : dealsDmg ? enemyBlockedReason : undefined)
+        : costedBlockedReason ?? (dealsDmg ? enemyBlockedReason : undefined);
       actions.push({
         id: actionId,
         kind: item.actionEffect.kind,
-        label: `🎒 ${item.actionEffect.label}`,
+        label: `🎒 ${item.actionEffect.label}${
+          dealsDmg
+            ? ` (${item.actionEffect.dealsDamage} daño${item.actionEffect.penetrating ? ' pen.' : ''})`
+            : ''
+        }`,
         description: item.actionEffect.description,
         costsActionToken: !isFree,
-        canExecute: isFree ? isActionsPhase && !used : canTakeCosted,
-        disabledReason: isFree
-          ? phaseBlockedReason ?? (used ? 'Ya activado este turno.' : undefined)
-          : costedBlockedReason,
+        canExecute: !actBlocked,
+        disabledReason: actBlocked,
         ruleJustification: isFree
           ? `Equipamiento (${item.name}) · Acción FREE en Fase 2 (no consume ficha).`
           : `Equipamiento (${item.name}) · Acción POWER (${costedOkJustification})`,
-        requiresTarget: 'none',
+        requiresTarget: dealsDmg ? 'enemy' : 'none',
         rollHint: detectTextRollHint(item.actionEffect.description),
+      });
+    }
+  }
+
+  // Held Map Object / Terrain Marker Actions (Close Object Attack, Range Throw even at Range 0, or Consume!)
+  if (matchUnit.heldObject) {
+    const obj = matchUnit.heldObject;
+    const destroyNote = obj.turnsIntoDebris
+      ? 'Al resolverse se destruye y deja un marcador de Escombros (Debris).'
+      : 'Al resolverse (impacte o falle) el objeto se destruye.';
+
+    if (obj.closeDamageBonus > 0) {
+      actions.push({
+        id: 'obj-close',
+        kind: 'CLOSE',
+        label: `📦 Ataque CLOSE con ${obj.name} (+${obj.closeDamageBonus} DAÑ · Destruye)`,
+        description: `CLOSE: Ataque cuerpo a cuerpo usando "${obj.name}" (+${obj.closeDamageBonus} daño → ${
+          stats.damage + obj.closeDamageBonus
+        } daño total${reachTag}). ${destroyNote}`,
+        costsActionToken: true,
+        canExecute: canTakeCosted && hasTargetableEnemies,
+        disabledReason: costedBlockedReason ?? enemyBlockedReason,
+        ruleJustification: `Regla de Objetos / Terreno 2026 · ${costedOkJustification}`,
+        requiresTarget: 'enemy',
+        attackKind: 'close',
+      });
+    }
+
+    if (obj.throwRange > 0 && obj.throwDamage > 0) {
+      const throwBlocked = hasBattleFury
+        ? 'Bloqueada por Furia de Batalla (PAC 2026): no puede hacer ataques a distancia ni arrojar objetos.'
+        : costedBlockedReason ?? enemyBlockedReason;
+      actions.push({
+        id: 'obj-throw',
+        kind: 'RANGE',
+        label: `🎯 Arrojar ${obj.name} (Rango ${obj.throwRange} · ${obj.throwDamage} DAÑ · Destruye)`,
+        description: `RANGE (funciona incluso con Rango 0): Arroja "${obj.name}" hasta ${obj.throwRange} casillas infligiendo ${obj.throwDamage} de daño. ${destroyNote}`,
+        costsActionToken: true,
+        canExecute: !throwBlocked,
+        disabledReason: throwBlocked,
+        ruleJustification: `Regla de Objetos 2026 · Arrojar objeto (${costedOkJustification})`,
+        requiresTarget: 'enemy',
+        attackKind: 'range',
+      });
+    }
+
+    if (obj.kind === 'consumable') {
+      const canConsumeHeal = !obj.consumeHealClicks || matchUnit.currentClick > 1;
+      const consumeBlocked = phaseBlockedReason
+        ? phaseBlockedReason
+        : !canConsumeHeal
+        ? 'No necesario: la figura ya está sana en Clic 1.'
+        : undefined;
+      actions.push({
+        id: 'obj-consume',
+        kind: 'FREE',
+        label: `🧪 Consumir ${obj.name} (FREE · Se destruye)`,
+        description: obj.consumeHealClicks
+          ? `FREE: Consume "${obj.name}", cura ${obj.consumeHealClicks} clic(s) y lo destruye.`
+          : `FREE: Consume "${obj.name}" (${obj.consumeBuffNote ?? 'efecto temporal'}) y lo destruye.`,
+        costsActionToken: false,
+        canExecute: !consumeBlocked,
+        disabledReason: consumeBlocked,
+        ruleJustification: 'Objeto consumible del mapa · Acción FREE en Fase 2 (se destruye al usarlo).',
+        requiresTarget: 'none',
       });
     }
   }

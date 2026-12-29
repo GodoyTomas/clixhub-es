@@ -67,6 +67,7 @@ export function TeamBuilder({ units }: TeamBuilderProps) {
     removeEquipmentFromTeam,
     toggleEquipmentFree,
     assignEquipmentToMember,
+    updateTeamEquipment,
     updateTeamMeta,
     startMatchFromTeam,
     showToast,
@@ -92,6 +93,7 @@ export function TeamBuilder({ units }: TeamBuilderProps) {
   const [equipmentCatalog, setEquipmentCatalog] = useState<Unit[]>([]);
   const [loadingEquipment, setLoadingEquipment] = useState(false);
   const [addingEquipmentId, setAddingEquipmentId] = useState<string | null>(null);
+  const [editingDeckEqId, setEditingDeckEqId] = useState<string | null>(null);
   const [customEqName, setCustomEqName] = useState('');
   const [customEqPts, setCustomEqPts] = useState(5);
   const [customEqFree, setCustomEqFree] = useState(false);
@@ -198,12 +200,23 @@ export function TeamBuilder({ units }: TeamBuilderProps) {
           modifiers: parsed.modifiers,
           grantedPowers: parsed.grantedPowers,
           minRange: parsed.minRange,
+          giantReach: parsed.giantReach,
           modes: parsed.modes,
           activeModeId: parsed.activeModeId,
           hasWheelRoll: parsed.hasWheelRoll,
+          wheelType: parsed.wheelType,
           beginningTrigger: parsed.beginningTrigger,
           actionEffect: parsed.actionEffect,
           onHitEffect: parsed.onHitEffect,
+          healsOnClear: parsed.healsOnClear,
+          allowMultipleEquip: parsed.allowMultipleEquip,
+          sidelineEquipMinRoll: parsed.sidelineEquipMinRoll,
+          cardDeck: parsed.cardDeck,
+          swapEquipmentOptions: parsed.swapEquipmentOptions,
+          swapEquipmentTiming: parsed.swapEquipmentTiming,
+          constructPool: parsed.constructPool,
+          constructFreeWithKeyword: parsed.constructFreeWithKeyword,
+          powerBoostNotes: parsed.powerBoostNotes,
           imageUrl: eq.image_url,
         });
         return;
@@ -914,7 +927,50 @@ export function TeamBuilder({ units }: TeamBuilderProps) {
                             ))}
                             {eq.modes && eq.modes.length > 0 && (
                               <span className="px-1.5 py-0.5 rounded bg-indigo-500/20 border border-indigo-400/50 text-indigo-200 text-[9px] font-bold">
-                                🎡 {eq.modes.length} modos ({eq.modes.map((m) => m.name).join(' · ')})
+                                {eq.wheelType === 'd6_random'
+                                  ? `🎲 1d6 · ${eq.modes.length} modos`
+                                  : eq.wheelType === 'dial'
+                                  ? `🎛️ Dial · ${eq.modes.length} clics`
+                                  : `🎡 ${eq.modes.length} modos`}{' '}
+                                ({eq.modes.map((m) => m.name).join(' · ')})
+                              </span>
+                            )}
+                            {eq.cardDeck && (
+                              <button
+                                type="button"
+                                onClick={() =>
+                                  setEditingDeckEqId((cur) => (cur === eq.id ? null : eq.id))
+                                }
+                                className="px-1.5 py-0.5 rounded bg-amber-500/20 hover:bg-amber-500/35 border border-amber-400/60 text-amber-100 text-[9px] font-black"
+                              >
+                                {eq.cardDeck.kind === 'trick_arrow'
+                                  ? `🏹 ${eq.cardDeck.selected.length}/${eq.cardDeck.maxCards} Flechas (Elegir ▾)`
+                                  : `📜 One-Shot: ${eq.cardDeck.selected[0]?.name ?? 'Elegir'} (Cambiar ▾)`}
+                              </button>
+                            )}
+                            {eq.swapEquipmentOptions && eq.swapEquipmentOptions.length > 0 && (
+                              <span className="px-1.5 py-0.5 rounded bg-cyan-500/15 border border-cyan-400/40 text-cyan-200 text-[9px] font-bold">
+                                🔄 Cambiable ({eq.swapEquipmentOptions.length} versiones)
+                              </span>
+                            )}
+                            {eq.constructPool && eq.constructPool.length > 0 && (
+                              <span className="px-1.5 py-0.5 rounded bg-emerald-500/15 border border-emerald-400/40 text-emerald-200 text-[9px] font-bold">
+                                💍 {eq.constructPool.length} Constructs
+                              </span>
+                            )}
+                            {eq.giantReach && (
+                              <span className="px-1.5 py-0.5 rounded bg-orange-500/15 border border-orange-400/40 text-orange-200 text-[9px] font-bold">
+                                🔨 Giant Reach {eq.giantReach}
+                              </span>
+                            )}
+                            {eq.sidelineEquipMinRoll && (
+                              <span className="px-1.5 py-0.5 rounded bg-purple-500/20 border border-purple-400/50 text-purple-200 text-[9px] font-bold">
+                                💎 Sideline Active (Tirada {eq.sidelineEquipMinRoll}+)
+                              </span>
+                            )}
+                            {eq.healsOnClear && (
+                              <span className="px-1.5 py-0.5 rounded bg-emerald-500/15 border border-emerald-400/40 text-emerald-200 text-[9px] font-bold">
+                                💚 Cura al limpiar
                               </span>
                             )}
                             {eq.beginningTrigger && (
@@ -933,6 +989,63 @@ export function TeamBuilder({ units }: TeamBuilderProps) {
                               </span>
                             )}
                           </div>
+                          {eq.cardDeck && editingDeckEqId === eq.id && (
+                            <div className="mt-2 p-2 rounded-lg bg-surface-950 border border-amber-500/40 space-y-1.5">
+                              <p className="text-[10px] font-black text-amber-200 uppercase">
+                                {eq.cardDeck.kind === 'trick_arrow'
+                                  ? `Elegí hasta ${eq.cardDeck.maxCards} Trick Arrow cards (${eq.cardDeck.selected.length}/${eq.cardDeck.maxCards}):`
+                                  : 'Elegí tu Utility Belt One-Shot (0 pts en Sideline):'}
+                              </p>
+                              <div className="grid grid-cols-1 sm:grid-cols-2 gap-1 max-h-52 overflow-y-auto pr-1">
+                                {eq.cardDeck.pool.map((card) => {
+                                  const isPicked = eq.cardDeck!.selected.some(
+                                    (s) => s.id === card.id
+                                  );
+                                  return (
+                                    <button
+                                      key={card.id}
+                                      type="button"
+                                      onClick={() => {
+                                        const deck = eq.cardDeck!;
+                                        let nextSelected = deck.selected;
+                                        if (deck.maxCards === 1) {
+                                          nextSelected = [{ ...card, faceUp: deck.kind === 'one_shot' }];
+                                        } else if (isPicked) {
+                                          nextSelected = deck.selected.filter((s) => s.id !== card.id);
+                                        } else if (deck.selected.length < deck.maxCards) {
+                                          nextSelected = [
+                                            ...deck.selected,
+                                            { ...card, faceUp: false },
+                                          ];
+                                        } else {
+                                          showToast(
+                                            `Máximo ${deck.maxCards} cartas: desmarcá una antes de agregar otra`
+                                          );
+                                          return;
+                                        }
+                                        updateTeamEquipment(activeTeam.id, eq.id, {
+                                          cardDeck: { ...deck, selected: nextSelected },
+                                        });
+                                      }}
+                                      className={`p-1.5 rounded-lg border text-left transition ${
+                                        isPicked
+                                          ? 'bg-amber-500/20 border-amber-400 text-white'
+                                          : 'bg-surface-900 border-surface-800 text-slate-300 hover:border-amber-500/40'
+                                      }`}
+                                    >
+                                      <p className="text-[10px] font-black truncate">
+                                        {isPicked ? '✓ ' : '+ '}
+                                        {card.name}
+                                      </p>
+                                      <p className="text-[9px] text-slate-400 line-clamp-2 leading-tight">
+                                        {card.description}
+                                      </p>
+                                    </button>
+                                  );
+                                })}
+                              </div>
+                            </div>
+                          )}
                         </div>
                       </div>
 

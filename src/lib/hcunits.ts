@@ -200,7 +200,8 @@ export async function fetchHcEquipmentCatalog(q?: string, setId?: string): Promi
 }
 
 export async function fetchHcUnitDetail(unitId: string): Promise<Unit | null> {
-  const key = unitId.toLowerCase();
+  const exactId = unitId.trim();
+  const key = exactId.toLowerCase();
   const now = Date.now();
   const cached = unitDetailCache.get(key);
   if (cached && cached.expiresAt > now) {
@@ -208,11 +209,15 @@ export async function fetchHcUnitDetail(unitId: string): Promise<Unit | null> {
   }
 
   try {
-    // Fetch unit detail and expansions metadata in parallel (cuts cold latency in ~half)
-    const [res, expansions] = await Promise.all([
-      fetchWithTimeout(`${HCUNITS_BASE}/units/${encodeURIComponent(key)}/`, 15000),
+    // Preserve exact case first (HCUnits uses case-sensitive IDs like dcxDCX-s001, m25aLS101, ffgcOS001, mvxMVX-s002a!)
+    const [primaryRes, expansions] = await Promise.all([
+      fetchWithTimeout(`${HCUNITS_BASE}/units/${encodeURIComponent(exactId)}/`, 15000),
       fetchHcUnitsExpansions(),
     ]);
+    let res = primaryRes;
+    if (!res.ok && exactId !== key) {
+      res = await fetchWithTimeout(`${HCUNITS_BASE}/units/${encodeURIComponent(key)}/`, 15000);
+    }
     if (!res.ok) return null;
     const detail: HcUnitsDetail = await res.json();
     const setName =
@@ -221,6 +226,24 @@ export async function fetchHcUnitDetail(unitId: string): Promise<Unit | null> {
       'HeroClix';
 
     const unit = normalizeHcDetail(detail, setName);
+
+    const fetchAssociatedById = async (assocId: string): Promise<Unit | null> => {
+      try {
+        const aRes = await fetchWithTimeout(
+          `${HCUNITS_BASE}/units/${encodeURIComponent(assocId)}/`,
+          10000
+        );
+        if (!aRes.ok) return null;
+        const aDetail: HcUnitsDetail = await aRes.json();
+        const aSetName =
+          expansions?.find((e) => e.id.toLowerCase() === aDetail.set_id?.toLowerCase())?.name ??
+          aDetail.set_id?.toUpperCase() ??
+          setName;
+        return normalizeHcDetail(aDetail, aSetName);
+      } catch {
+        return null;
+      }
+    };
 
     // Automatically attach printed card bystanders (e.g. spv039 -> spv039bta/b/c for Morlun!)
     if ((!detail.type || detail.type === 'character') && detail.set_id) {
@@ -232,20 +255,40 @@ export async function fetchHcUnitDetail(unitId: string): Promise<Unit | null> {
       if (matchingBystanders.length > 0) {
         const bystanderDetails = await Promise.all(
           matchingBystanders.slice(0, 6).map(async (bt) => {
-            try {
-              const bRes = await fetchWithTimeout(
-                `${HCUNITS_BASE}/units/${encodeURIComponent(bt.id.toLowerCase())}/`,
-                10000
-              );
-              if (!bRes.ok) return normalizeHcListItem(bt, setName);
-              const bDetail: HcUnitsDetail = await bRes.json();
-              return normalizeHcDetail(bDetail, setName);
-            } catch {
-              return normalizeHcListItem(bt, setName);
-            }
+            const loaded = await fetchAssociatedById(bt.id);
+            return loaded ?? normalizeHcListItem(bt, setName);
           })
         );
         unit.associated_bystanders = bystanderDetails;
+      }
+    }
+
+    // Automatically attach associated equipment sub-cards (Trick Arrow cards, Batarang swaps, Lantern Constructs, FFGC Utility Belt One-Shots!)
+    if (EQUIPABLE_TYPES.has(detail.type ?? '')) {
+      let assocIds = [...(detail.associated_units ?? [])];
+      // Utility Belt FFGC (#531) links to the 6 official FFGC Utility Belt One-Shots!
+      if (
+        assocIds.length === 0 &&
+        detail.id.toLowerCase() === 'ffgc531'
+      ) {
+        assocIds = [
+          'ffgcOS001',
+          'ffgcOS002',
+          'ffgcOS003',
+          'ffgcOS004',
+          'ffgcOS005',
+          'ffgcOS006',
+        ];
+        unit.associated_unit_ids = assocIds;
+      }
+      if (assocIds.length > 0) {
+        const loadedCards = await Promise.all(
+          assocIds.slice(0, 20).map((aid) => fetchAssociatedById(aid))
+        );
+        const validCards = loadedCards.filter((c): c is Unit => Boolean(c));
+        if (validCards.length > 0) {
+          unit.associated_cards = validCards;
+        }
       }
     }
 

@@ -27,6 +27,12 @@ import {
   parseEquipmentFromUnit,
 } from '../src/lib/equipment-effects';
 import {
+  canUnitPickUpMapObject,
+  createDefaultMatchMapObjects,
+  shouldAutoDropHeldObjectOnClick,
+  unitHasSuperStrength,
+} from '../src/lib/map-objects';
+import {
   getBreakAwaySizeBonus,
   getSizeCombatNote,
   getUnitSizeProfile,
@@ -999,6 +1005,7 @@ test('Equipamiento oficial (Utility Belt BTU 6 modos, Utility Belt FFGC, Lantern
   // 2. Utility Belt (FFGC - Fight for Gotham City) -> Beginning of turn trigger
   const utilityBeltFfgc = {
     ...baseUnit,
+    dial: [],
     id: 'ffgc531',
     unit_code: 'FFGC #531',
     expansion_code: 'FFGC',
@@ -1042,6 +1049,7 @@ test('Equipamiento oficial (Utility Belt BTU 6 modos, Utility Belt FFGC, Lantern
   // 3. Green Lantern Ring (BTU) -> Willpower +1 boost + POWER construct action
   const glRing = {
     ...baseUnit,
+    dial: [],
     id: 'btus002',
     name: 'Green Lantern Ring',
     traits: [
@@ -1102,4 +1110,371 @@ test('Equipamiento oficial (Utility Belt BTU 6 modos, Utility Belt FFGC, Lantern
     customArmor.grantedPowers
   );
   assert.equal(redRes.finalDamage, 1);
+});
+
+test('Mecánicas avanzadas de equipamiento: Trick Arrow deck, Batarang swap, Peacemaker d6, Batcycle dial, Lantern Constructs, Soul Gem clearing heal, Mjolnir Giant Reach y Yaka Arrow', () => {
+  const baseUnit = SEED_UNITS[0];
+  const hero = {
+    ...baseUnit,
+    id: 'test-hero-eq',
+    name: 'Green Arrow',
+    range: 6,
+    dial: [
+      {
+        click: 1,
+        speed: { value: 8, color: 'none' as const },
+        attack: { value: 11, color: 'none' as const },
+        defense: { value: 17, color: 'none' as const },
+        damage: { value: 3, color: 'none' as const },
+      },
+      {
+        click: 2,
+        speed: { value: 7, color: 'none' as const },
+        attack: { value: 10, color: 'none' as const },
+        defense: { value: 17, color: 'none' as const },
+        damage: { value: 3, color: 'none' as const },
+      },
+      {
+        click: 3,
+        speed: { value: 7, color: 'none' as const },
+        attack: { value: 10, color: 'none' as const },
+        defense: { value: 16, color: 'none' as const },
+        damage: { value: 2, color: 'none' as const },
+      },
+    ],
+    traits: [],
+    special_powers: [],
+  };
+
+  // 1. Trick Arrow (mot007) -> 3 face-down Trick Arrow cards from associated_cards (MOT prioritized first)
+  const trickArrowUnit = {
+    ...baseUnit,
+    id: 'mot007',
+    expansion_id: 'mot',
+    expansion_code: 'MOT',
+    name: 'Trick Arrow',
+    traits: [
+      {
+        id: 'ef',
+        name_en: 'EFFECT',
+        description_en:
+          'A force may only contain one Trick Arrow equipment. Once per game when this is equipped, place up to three Trick Arrow cards face down (you may look at them). // Once per turn when this character hits, you may flip over a face down Trick Arrow card and perform its ON REVEAL effect.',
+      },
+    ],
+    associated_cards: [
+      { ...baseUnit, id: 'msnp015a', expansion_id: 'msnp', name: 'Trick Arrow (Putty)', traits: [{ id: 't', name_en: 'EFFECT', description_en: 'ON REVEAL: Generate hindering markers.' }] },
+      { ...baseUnit, id: 'mot007a', expansion_id: 'mot', name: 'Trick Arrow (Boxing Glove)', traits: [{ id: 't', name_en: 'EFFECT', description_en: 'ON REVEAL: Knock back 6 squares.' }] },
+      { ...baseUnit, id: 'mot007b', expansion_id: 'mot', name: 'Trick Arrow (Fountain Pen)', traits: [{ id: 't', name_en: 'EFFECT', description_en: 'ON REVEAL: Lines of fire cannot be blocked.' }] },
+      { ...baseUnit, id: 'mot007c', expansion_id: 'mot', name: 'Trick Arrow (Hypnotic)', traits: [{ id: 't', name_en: 'EFFECT', description_en: 'ON REVEAL: Mind control hit character.' }] },
+    ],
+  };
+  const parsedArrow = parseEquipmentFromUnit(trickArrowUnit);
+  assert.equal(parsedArrow.cardDeck?.kind, 'trick_arrow');
+  assert.equal(parsedArrow.cardDeck?.maxCards, 3);
+  assert.equal(parsedArrow.cardDeck?.pool.length, 4);
+  assert.equal(parsedArrow.cardDeck?.selected.length, 3);
+  assert.equal(parsedArrow.cardDeck?.selected[0].id, 'mot007a'); // MOT prioritized over MSNP
+  assert.equal(parsedArrow.cardDeck?.selected[0].faceUp, false);
+  assert.ok(parsedArrow.onHitEffect);
+
+  // 2. Batarang (ffgc026) -> Swappable at beginning of turn
+  const batarangUnit = {
+    ...baseUnit,
+    id: 'ffgc026',
+    name: 'Batarang',
+    traits: [
+      {
+        id: 'ef',
+        name_en: 'EFFECT:',
+        description_en:
+          'At the beginning of your turn, this character may equip a [set:ffgc] #536 Batarang or [set:ffgc] #538 Batarang from outside the game.',
+      },
+    ],
+    associated_cards: [
+      { ...baseUnit, id: 'ffgc536', unit_code: 'FFGC #536', name: 'Batarang' },
+      { ...baseUnit, id: 'ffgc538', unit_code: 'FFGC #538', name: 'Batarang' },
+    ],
+  };
+  const parsedBatarang = parseEquipmentFromUnit(batarangUnit);
+  assert.equal(parsedBatarang.swapEquipmentTiming, 'beginning');
+  assert.equal(parsedBatarang.swapEquipmentOptions?.length, 2);
+
+  // 3. Peacemaker's Helmet (dcxDCX-s001) -> d6_random modes
+  const peacemakerHelmet = {
+    ...baseUnit,
+    id: 'dcxDCX-s001',
+    name: "Peacemaker's Helmet",
+    traits: [
+      {
+        id: 'ef',
+        name_en: 'EFFECT',
+        description_en:
+          'FREE: Roll a d6. The equipped character can use the resulting effect until your next turn.\n[d:1] Screwdriver: Invulnerability.\n[d:2] Anti-Gravity: [cs:wing], Sidestep.\n[d:3] X-Ray Vision: [it:hindering,destroy_blocking].\n[d:4] Sonic Boom: KNOCKBACK. Pulse Wave.\n[d:5] Scabies For All: Poison, and they deal penetrating damage when they use it.\n[d:6]: Choose any other result.',
+      },
+    ],
+  };
+  const parsedHelmet = parseEquipmentFromUnit(peacemakerHelmet);
+  assert.equal(parsedHelmet.wheelType, 'd6_random');
+  assert.equal(parsedHelmet.hasWheelRoll, true);
+  assert.equal(parsedHelmet.modes?.length, 5);
+  assert.ok(parsedHelmet.modes![0].grantedPowers.includes('invulnerability'));
+  assert.ok(parsedHelmet.modes![3].grantedPowers.includes('pulse_wave'));
+  assert.ok(parsedHelmet.modes![4].grantedPowers.includes('poison'));
+
+  // 4. Batcycle (ffgc523) -> dial modes with +Speed and PAC powers per click!
+  const batcycle = {
+    ...baseUnit,
+    id: 'ffgc523',
+    name: 'Batcycle',
+    traits: [{ id: 'ef', name_en: 'EFFECT:', description_en: 'Turn Batcycle dial to any click.' }],
+    dial: [
+      {
+        click: 1,
+        speed: { value: 1, color: 'yellow' as const, power_id: 'sidestep' },
+        attack: { value: 0, color: 'none' as const },
+        defense: { value: 0, color: 'none' as const },
+        damage: { value: 0, color: 'black' as const, power_id: 'perplex' },
+      },
+      {
+        click: 2,
+        speed: { value: 0, color: 'darkblue' as const, power_id: 'hypersonic_speed' },
+        attack: { value: 0, color: 'none' as const },
+        defense: { value: 0, color: 'gray' as const, power_id: 'willpower' },
+        damage: { value: 0, color: 'none' as const },
+      },
+    ],
+  };
+  const parsedCycle = parseEquipmentFromUnit(batcycle);
+  assert.equal(parsedCycle.wheelType, 'dial');
+  assert.equal(parsedCycle.modes?.length, 2);
+  assert.equal(parsedCycle.modes![0].modifiers?.speed, 1);
+  assert.ok(parsedCycle.modes![0].grantedPowers.includes('sidestep'));
+  assert.ok(parsedCycle.modes![0].grantedPowers.includes('perplex'));
+
+  // 5. Soul Gem (m25aLS101) -> Sideline Active 10+, Multi-equip, +1 Def, Heals on Clearing!
+  const soulGem = {
+    ...baseUnit,
+    dial: [],
+    id: 'm25aLS101',
+    name: 'Soul Gem',
+    traits: [
+      {
+        id: 'iq',
+        name_en: 'Infinity Quest',
+        description_en:
+          'SIDELINE ACTIVE - when a friendly characters hits with an attack roll of 10 or higher, after resolutions you may equip an Infinity Gem from your Sideline to them.',
+      },
+      {
+        id: 'ef',
+        name_en: 'EFFECT:',
+        description_en:
+          'Modify defense +1. When this character clears, heal them 1 click for each action token removed. // This character may be equipped with any number of Infinity Gem equipment.',
+      },
+    ],
+  };
+  const parsedSoul = parseEquipmentFromUnit(soulGem);
+  assert.equal(parsedSoul.sidelineEquipMinRoll, 10);
+  assert.equal(parsedSoul.healsOnClear, true);
+  assert.equal(parsedSoul.allowMultipleEquip, true);
+  assert.equal(parsedSoul.modifiers.defense, 1);
+
+  const clearedRes = applyClearingPhase([
+    {
+      instanceId: 'soul-holder',
+      unitId: hero.id,
+      name: hero.name,
+      points: 75,
+      startingClick: 1,
+      currentClick: 3,
+      actionTokens: 2,
+      actedThisTurn: false,
+      isKO: false,
+      equippedItems: [
+        {
+          id: 'eq-soul',
+          name: 'Soul Gem',
+          effect: parsedSoul.effect,
+          healsOnClear: parsedSoul.healsOnClear,
+        },
+      ],
+    },
+  ]);
+  assert.equal(clearedRes.units[0].actionTokens, 0);
+  assert.equal(clearedRes.units[0].currentClick, 1); // healed 2 clicks (3 -> 1) for 2 removed tokens!
+  assert.equal(clearedRes.healedOnClear.length, 1);
+
+  // 6. Mjolnir (Giant Reach: 3) + Yaka Arrow (FREE 1 penetrating damage) + Lantern Ring Constructs
+  const mjolnir = parseEquipmentFromUnit({
+    ...baseUnit,
+    id: 'cltrs001',
+    name: 'Mjolnir',
+    traits: [{ id: 'ef', name_en: 'EFFECT', description_en: 'Giant Reach: 3. Quake, Pulse Wave.' }],
+  });
+  assert.equal(mjolnir.giantReach, 3);
+  const mjolnirActions = getAvailableUnitActions(
+    hero,
+    {
+      instanceId: 'thor-1',
+      unitId: hero.id,
+      name: hero.name,
+      points: 75,
+      startingClick: 1,
+      currentClick: 1,
+      actionTokens: 0,
+      isKO: false,
+      equippedItems: [
+        {
+          id: 'eq-mj',
+          name: 'Mjolnir',
+          effect: mjolnir.effect,
+          giantReach: mjolnir.giantReach,
+          grantedPowers: mjolnir.grantedPowers,
+        },
+      ],
+    },
+    { phase: 'actions', turnNumber: 3, actionsUsed: 0, actionLimit: 3, hasLivingEnemies: true, hasTargetableEnemies: true }
+  );
+  assert.match(mjolnirActions.find((a) => a.id === 'close_attack')?.label ?? '', /Giant Reach 3/);
+
+  const yaka = parseEquipmentFromUnit({
+    ...baseUnit,
+    id: 'cltrs005',
+    name: 'Yaka Arrow',
+    traits: [
+      {
+        id: 'ef',
+        name_en: 'EFFECT',
+        description_en:
+          'FREE: Place the Yaka Arrow marker up to 4 squares away. Deal 1 penetrating damage to an opposing character on that direct line.',
+      },
+    ],
+  });
+  assert.equal(yaka.actionEffect?.kind, 'FREE');
+  assert.equal(yaka.actionEffect?.dealsDamage, 1);
+  assert.equal(yaka.actionEffect?.penetrating, true);
+
+  const greenRing = parseEquipmentFromUnit({
+    ...baseUnit,
+    id: 'lls001',
+    name: 'Green Lantern Ring',
+    traits: [
+      {
+        id: 'ef',
+        name_en: 'EFFECT:',
+        description_en:
+          'Willpower. // POWER: generate a Green Construct that has not been generated by this character this game. // If this character has a listed keyword, the POWER effect is activated as a FREE instead.',
+      },
+    ],
+    associated_cards: [
+      { ...baseUnit, id: 'lls012', unit_code: 'LL #s012', name: 'Sound Wave (Green)' },
+      { ...baseUnit, id: 'btus009', unit_code: 'BTU #s009', name: "Catcher's Mitt (Green)" },
+    ],
+  });
+  assert.equal(greenRing.constructPool?.length, 2);
+  assert.equal(greenRing.constructFreeWithKeyword, true);
+});
+
+test('Objetos de mapa y terreno (Ligeros, Pesados, Terreno Bloqueante, Consumibles): Super Fuerza, límite 1 objeto, arrojar con Rango 0 y caída automática al perder Super Fuerza o KO', () => {
+  const baseUnit = SEED_UNITS[0];
+  const mapObjs = createDefaultMatchMapObjects();
+  const lightObj = mapObjs.find((o) => o.kind === 'light')!;
+  const heavyObj = mapObjs.find((o) => o.kind === 'heavy')!;
+  const terrainObj = mapObjs.find((o) => o.kind === 'terrain_marker')!;
+  const medkitObj = mapObjs.find((o) => o.kind === 'consumable')!;
+  assert.ok(lightObj && heavyObj && terrainObj && medkitObj);
+
+  const hulk = {
+    ...baseUnit,
+    id: 'test-hulk-obj',
+    name: 'Hulk',
+    range: 0,
+    dial: [
+      {
+        click: 1,
+        speed: { value: 8, color: 'lightgreen' as const, power_id: 'charge' },
+        attack: { value: 11, color: 'purple' as const, power_id: 'super_strength' },
+        defense: { value: 18, color: 'orange' as const, power_id: 'invulnerability' },
+        damage: { value: 4, color: 'none' as const },
+      },
+      {
+        click: 2,
+        speed: { value: 7, color: 'none' as const },
+        attack: { value: 10, color: 'none' as const },
+        defense: { value: 17, color: 'none' as const },
+        damage: { value: 3, color: 'none' as const },
+      },
+    ],
+    traits: [],
+    special_powers: [],
+  };
+
+  const hulkC1: MatchUnitState = {
+    instanceId: 'hulk-1',
+    unitId: hulk.id,
+    name: hulk.name,
+    points: 100,
+    startingClick: 1,
+    currentClick: 1,
+    actionTokens: 0,
+    isKO: false,
+  };
+  const hulkC2: MatchUnitState = { ...hulkC1, currentClick: 2 };
+
+  // Clic 1 tiene Super Fuerza -> puede levantar Pesado y Terreno Bloqueante
+  assert.equal(unitHasSuperStrength(hulk, hulkC1), true);
+  assert.equal(canUnitPickUpMapObject(hulk, hulkC1, heavyObj).allowed, true);
+  assert.equal(canUnitPickUpMapObject(hulk, hulkC1, terrainObj).allowed, true);
+
+  // Clic 2 NO tiene Super Fuerza -> bloqueado para Pesado/Terreno, pero permitido para Ligero/Consumible
+  assert.equal(unitHasSuperStrength(hulk, hulkC2), false);
+  assert.equal(canUnitPickUpMapObject(hulk, hulkC2, heavyObj).allowed, false);
+  assert.match(canUnitPickUpMapObject(hulk, hulkC2, heavyObj).reason ?? '', /Super Strength/i);
+  assert.equal(canUnitPickUpMapObject(hulk, hulkC2, lightObj).allowed, true);
+  assert.equal(canUnitPickUpMapObject(hulk, hulkC2, medkitObj).allowed, true);
+
+  // Límite de 1 objeto en mano a la vez
+  const holdingHeavy: MatchUnitState = { ...hulkC1, heldObject: { ...heavyObj, status: 'held' } };
+  assert.equal(canUnitPickUpMapObject(hulk, holdingHeavy, lightObj).allowed, false);
+  assert.match(canUnitPickUpMapObject(hulk, holdingHeavy, lightObj).reason ?? '', /máximo 1 objeto/i);
+
+  // Caída automática por regla basada en estado: perder Super Fuerza (C1 -> C2) o KO suelta Objeto Pesado
+  assert.deepEqual(shouldAutoDropHeldObjectOnClick(hulk, holdingHeavy, 2, false), {
+    mustDrop: true,
+    reason: 'lost_super_strength',
+  });
+  assert.deepEqual(shouldAutoDropHeldObjectOnClick(hulk, holdingHeavy, 3, true), {
+    mustDrop: true,
+    reason: 'ko',
+  });
+  // Un Objeto Ligero NO cae al cambiar de clic si sigue vivo, pero SÍ cae al KO
+  const holdingLight: MatchUnitState = { ...hulkC1, heldObject: { ...lightObj, status: 'held' } };
+  assert.equal(shouldAutoDropHeldObjectOnClick(hulk, holdingLight, 2, false).mustDrop, false);
+  assert.equal(shouldAutoDropHeldObjectOnClick(hulk, holdingLight, 3, true).mustDrop, true);
+
+  // Acciones en partida con Objeto Pesado en figura Rango 0 -> habilita obj-close (+2) y obj-throw (Rango 6 · 3 DAÑ)
+  const actionsHeavy = getAvailableUnitActions(hulk, holdingHeavy, {
+    phase: 'actions',
+    turnNumber: 3,
+    actionsUsed: 0,
+    actionLimit: 3,
+    hasLivingEnemies: true,
+    hasTargetableEnemies: true,
+  });
+  assert.equal(actionsHeavy.find((a) => a.id === 'obj-close')?.canExecute, true);
+  assert.equal(actionsHeavy.find((a) => a.id === 'obj-throw')?.canExecute, true);
+  assert.match(actionsHeavy.find((a) => a.id === 'obj-throw')?.label ?? '', /Rango 6 · 3 DAÑ/);
+
+  // Acciones con Botiquín consumible: bloqueado en Clic 1 (sano), habilitado en Clic 2 (herido)
+  const medC1 = getAvailableUnitActions(
+    hulk,
+    { ...hulkC1, heldObject: { ...medkitObj, status: 'held' } },
+    { phase: 'actions', turnNumber: 3 }
+  );
+  const medC2 = getAvailableUnitActions(
+    hulk,
+    { ...hulkC2, heldObject: { ...medkitObj, status: 'held' } },
+    { phase: 'actions', turnNumber: 3 }
+  );
+  assert.equal(medC1.find((a) => a.id === 'obj-consume')?.canExecute, false);
+  assert.equal(medC2.find((a) => a.id === 'obj-consume')?.canExecute, true);
 });

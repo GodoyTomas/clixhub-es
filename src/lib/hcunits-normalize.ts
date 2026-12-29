@@ -77,6 +77,7 @@ export interface HcUnitsDialClick {
 export interface HcUnitsDetail extends HcUnitsListItem {
   special_powers?: HcUnitsSpecialPower[];
   dial?: HcUnitsDialClick[];
+  associated_units?: string[];
 }
 
 export function buildFigureFallbackDataUri(name: string, code = ''): string {
@@ -481,6 +482,7 @@ export function normalizeHcDetail(detail: HcUnitsDetail, setName: string): Unit 
     improved_abilities: improvedAbilities,
     traits,
     special_powers: specialPowers,
+    associated_unit_ids: detail.associated_units ?? [],
     dial: dial.length > 0 ? dial : base.dial,
   };
 }
